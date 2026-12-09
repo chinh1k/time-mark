@@ -57,6 +57,7 @@ class StampRenderer(ctx: Context) {
     private val oswaldMedium: Typeface = ResourcesCompat.getFont(ctx, R.font.oswald_medium) ?: Typeface.DEFAULT_BOLD
     private val oswaldRegular: Typeface = ResourcesCompat.getFont(ctx, R.font.oswald_regular) ?: Typeface.DEFAULT
     private val roboto: Typeface = ResourcesCompat.getFont(ctx, R.font.roboto_regular) ?: Typeface.DEFAULT
+    private val robotoCond: Typeface = ResourcesCompat.getFont(ctx, R.font.roboto_condensed) ?: Typeface.DEFAULT
     private val robotoMedium: Typeface = ResourcesCompat.getFont(ctx, R.font.roboto_medium) ?: Typeface.DEFAULT_BOLD
     private val app = ctx.applicationContext
     private val fontCache = HashMap<String, Typeface>()
@@ -101,44 +102,91 @@ class StampRenderer(ctx: Context) {
 
     /** [baseOverride] > 0: dùng làm cạnh chuẩn (cho hình mẫu nhỏ trong bảng Mẫu). */
     fun draw(c: Canvas, w: Int, h: Int, d: StampData, baseOverride: Float = 0f) {
-        val base = if (baseOverride > 0f) baseOverride else min(w, h).toFloat()
-        val u = base / 1080f * 100f
-        val m = base * 0.04f
-        var bottom = h - base * 0.043f - 0.1f * u
+        val B = if (baseOverride > 0f) baseOverride else min(w, h).toFloat()
+        val u = B / 1080f * 100f
         text.color = d.color
-        text.setShadowLayer(u * 0.06f, 0f, u * 0.02f, 0x8C000000.toInt())
-        if (d.note.isNotBlank()) bottom = drawNote(c, w, d, u, m, bottom)
-        val top = if (d.template == "checkin") drawCheckin(c, w, d, u, m, bottom) else drawTimeLoc(c, w, d, u, m, bottom)
-        if (d.art.isNotBlank()) drawArt(c, w, d.art, u, m, top - 0.22f * u)
+        text.textScaleX = 1f
+        text.setShadowLayer(B * 0.004f, 0f, B * 0.0012f, 0x8C000000.toInt())
+        // Ghi chú luôn ở dưới cùng, trong khung nền mờ
+        var bottom = if (d.template == "checkin") h - B * 0.043f - 0.1f * u else h - B * 0.035f
+        if (d.note.isNotBlank()) bottom = drawNoteBox(c, w, B, d.note, h - B * 0.0215f) - B * 0.029f
+        val top = if (d.template == "checkin") drawCheckin(c, w, d, u, B * 0.028f, bottom) else drawTimeLoc(c, w, d, B, bottom)
+        if (d.art.isNotBlank()) drawArt(c, w, d.art, u, B * 0.028f, top - 0.22f * u)
     }
 
-    // ---------- Mẫu 1: Thời gian & Vị trí ----------
-    private fun drawTimeLoc(c: Canvas, w: Int, d: StampData, u: Float, m: Float, bottom: Float): Float {
-        var y = bottom
-        text.typeface = roboto; text.textSize = 0.38f * u
-        val lh = 0.38f * u * 1.3f
-        val lines = ArrayList<String>()
-        for (e in d.extras) lines += wrap(e, w - m * 2)
-        if (d.addr.isNotBlank()) lines += wrap(d.addr, w - m * 2)
-        for (i in lines.indices.reversed()) { c.drawText(lines[i], m, y, text); y -= lh }
-        y -= if (lines.isEmpty()) 0.1f * u else 0.2f * u
+    /** Cỡ chữ để chữ hoa/chữ số của [tf] cao đúng [capPx] pixel. */
+    private fun sizeForCap(tf: Typeface, capPx: Float): Float {
+        text.typeface = tf; text.textSize = 100f
+        text.getTextBounds("1", 0, 1, bounds)
+        return capPx * 100f / (-bounds.top).coerceAtLeast(1)
+    }
 
-        // Số giờ: font chọn trong Sửa Nhanh. Cỡ chữ tự canh để chữ số luôn cao bằng nhau dù đổi font.
-        text.typeface = timeTypeface(d.timeFont)
-        text.textSize = 100f
+    /*
+     * Mẫu 1 "Thời gian & Vị trí" – mọi số đo lấy từ ảnh mẫu Timemark (B = cạnh ngắn của ảnh):
+     *  lề trái 2,8%B · số giờ cao 9,85%B, bề ngang ≤ 2 lần chiều cao · thanh vàng cách số 2,9%B, rộng 0,55%B, cao đúng bằng số
+     *  ngày/thứ/địa chỉ/ghi chú: Roboto Condensed, chữ hoa cao 2,85%B · ngày canh mép trên thanh, thứ canh mép dưới
+     *  địa chỉ cách thanh 3,55%B, dòng cách dòng 4,8%B, xuống dòng ở 65% bề ngang ảnh
+     */
+    private fun drawTimeLoc(c: Canvas, w: Int, d: StampData, B: Float, lastBaseline: Float): Float {
+        val m = 0.028f * B
+        val cap = 0.0285f * B
+        val fs = sizeForCap(robotoCond, cap)
+        val lh = 0.048f * B
+
+        // Các dòng chữ dưới số giờ: dòng thêm (Công ty, Họ tên…) rồi địa chỉ
+        text.typeface = robotoCond; text.textSize = fs
+        val maxW = maxOf(0.65f * w - m, 0.55f * B)
+        val lines = ArrayList<String>()
+        for (e in d.extras) lines += wrap(e, maxW)
+        if (d.addr.isNotBlank()) lines += wrap(d.addr, maxW)
+        for (i in lines.indices) c.drawText(lines[i], m, lastBaseline - (lines.size - 1 - i) * lh, text)
+        val barBot = if (lines.isEmpty()) lastBaseline else lastBaseline - (lines.size - 1) * lh - cap - 0.0355f * B
+
+        // Số giờ: chữ số cao đúng 9,85%B, nén ngang nếu rộng hơn 2 lần chiều cao (dáng cao, thon như mẫu)
+        val digitH = 0.0985f * B
+        text.typeface = timeTypeface(d.timeFont); text.textSize = 100f
         text.getTextBounds("0", 0, 1, bounds)
-        val digitH = (-bounds.top).coerceAtLeast(1).toFloat()
-        text.textSize = 0.98f * u * 100f / digitH
-        val tw = text.measureText(d.time)
-        c.drawText(d.time, m, y, text)
-        text.getTextBounds("0", 0, 1, bounds)
-        val top = y + bounds.top
-        val bx = m + tw + 0.28f * u
+        text.textSize = digitH * 100f / (-bounds.top).coerceAtLeast(1)
+        val nat = text.measureText(d.time)
+        text.textScaleX = minOf(1f, 2.0f * digitH / nat)
+        val tw = nat * text.textScaleX
+        c.drawText(d.time, m, barBot, text)
+        text.textScaleX = 1f
+
+        // Thanh vàng: cao đúng bằng chữ số
+        val top = barBot - digitH
+        val bx = m + tw + 0.029f * B
+        val bw = 0.0055f * B
         fill.color = YELLOW
-        c.drawRect(bx, top, bx + 0.07f * u, y, fill)
-        text.typeface = oswaldRegular; text.textSize = 0.4f * u
-        c.drawText(d.date, bx + 0.28f * u, top + 0.34f * u, text)
-        c.drawText(d.dow, bx + 0.28f * u, y, text)
+        c.drawRect(bx, top, bx + bw, barBot, fill)
+
+        // Ngày (mép trên) + Thứ (mép dưới)
+        text.typeface = robotoCond; text.textSize = fs
+        val dx = bx + bw + 0.019f * B
+        c.drawText(d.date, dx, top + cap, text)
+        c.drawText(d.dow, dx, barBot, text)
+        return top
+    }
+
+    /** Ghi chú: khung bo góc nền xám mờ dần sang phải (như mẫu). Trả về mép trên của khung. */
+    private fun drawNoteBox(c: Canvas, w: Int, B: Float, note: String, boxBottom: Float): Float {
+        val cap = 0.0285f * B
+        val fs = sizeForCap(robotoCond, cap)
+        val lh = 0.048f * B
+        val bl = 0.021f * B
+        val pad = 0.018f * B
+        text.typeface = robotoCond; text.textSize = fs
+        val lines = wrap(note, 0.85f * w - bl - pad * 2)
+        val boxH = 0.074f * B + (lines.size - 1) * lh
+        val top = boxBottom - boxH
+        val textW = lines.maxOf { text.measureText(it) }
+        val bw = minOf(w - bl * 2, maxOf(0.85f * w - bl, textW + pad * 2))
+        box.shader = LinearGradient(bl, 0f, bl + bw, 0f,
+            intArrayOf(0x806E6E6E.toInt(), 0x476E6E6E, 0x146E6E6E, 0x006E6E6E), floatArrayOf(0f, 0.45f, 0.75f, 1f), Shader.TileMode.CLAMP)
+        val r = 0.008f * B
+        c.drawRoundRect(RectF(bl, top, bl + bw, boxBottom), r, r, box)
+        var y = top + 0.0485f * B
+        for (l in lines) { c.drawText(l, bl + pad, y, text); y += lh }
         return top
     }
 
@@ -146,7 +194,7 @@ class StampRenderer(ctx: Context) {
     private fun drawCheckin(c: Canvas, w: Int, d: StampData, u: Float, m: Float, bottom: Float): Float {
         val fs = 0.42f * u
         val lh = fs * 1.38f
-        text.typeface = roboto; text.textSize = fs
+        text.typeface = robotoCond; text.textSize = fs
         val tx = m + 0.32f * u
         val lines = ArrayList<String>()
         lines += d.dateNum
@@ -186,26 +234,6 @@ class StampRenderer(ctx: Context) {
         text.color = saveShadow
         text.setShadowLayer(u * 0.06f, 0f, u * 0.02f, 0x8C000000.toInt())
         return bTop
-    }
-
-    // ---------- Ghi chú: dòng dưới cùng, khung nền mờ chuyển màu ----------
-    private fun drawNote(c: Canvas, w: Int, d: StampData, u: Float, m: Float, bottom: Float): Float {
-        val fs = 0.44f * u
-        text.typeface = roboto; text.textSize = fs
-        val padX = 0.32f * u
-        val lines = wrap(d.note, w - m * 2 - padX * 2)
-        val lh = fs * 1.32f
-        val boxH = lh * lines.size + fs * 0.75f
-        val textW = lines.maxOf { text.measureText(it) }
-        val boxW = minOf(w - m * 2, maxOf(textW + padX * 2, w * 0.72f))
-        val top = bottom + fs * 0.35f - boxH
-        box.shader = LinearGradient(m, 0f, m + boxW, 0f,
-            intArrayOf(0x8C4A4A4A.toInt(), 0x5C4A4A4A, 0x264A4A4A), floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP)
-        val r = 0.14f * u
-        c.drawRoundRect(RectF(m - 0.06f * u, top, m - 0.06f * u + boxW, top + boxH), r, r, box)
-        var y = top + fs * 0.38f + fs * 0.95f
-        for (l in lines) { c.drawText(l, m + padX - 0.06f * u, y, text); y += lh }
-        return top - 0.3f * u
     }
 
     // ---------- Kiểu chữ nghệ thuật: chữ vàng to, viền tối ----------

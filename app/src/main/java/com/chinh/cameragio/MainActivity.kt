@@ -597,6 +597,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         observeZoom()
+        if (videoMode && zoomNow > videoCap()) camera?.cameraControl?.setZoomRatio(videoCap())
         watchCamera()
         applyFlash()
         applyUi()
@@ -647,8 +648,23 @@ class MainActivity : AppCompatActivity() {
                 toast("Camera bị đứng, đang mở lại (1080p 30fps)…")
             }
         } else toast("Camera bị đứng, đang mở lại…")
+        recoverCount = if (now - firstRecover < 20_000) recoverCount + 1 else 1
+        if (recoverCount == 1) firstRecover = now
+        if (recoverCount >= 2) { restartApp(); return }   // mở lại không được → khởi động lại app (giải phóng camera)
         main.postDelayed({ bindCamera(simple = true) }, 300)
     }
+
+    private var recoverCount = 0
+    private var firstRecover = 0L
+
+    /** Camera của máy bị treo hẳn: tắt app (giải phóng camera) rồi tự mở lại qua RestartActivity. */
+    private fun restartApp() {
+        toast("Camera bị treo, đang khởi động lại app…")
+        try { provider?.unbindAll() } catch (_: Exception) { }
+        startActivity(Intent(this, RestartActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        main.postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 250)
+    }
+
 
     private fun flashMode() = when (s.flash) {
         "auto" -> ImageCapture.FLASH_MODE_AUTO; "on" -> ImageCapture.FLASH_MODE_ON; else -> ImageCapture.FLASH_MODE_OFF
@@ -681,7 +697,7 @@ class MainActivity : AppCompatActivity() {
         val stops = mutableListOf<Float>()
         if (zoomMin < 0.95f) stops += zoomMin
         stops += 1f
-        val maxZ = if (videoMode) min(zoomMax, videoZoomLimit) else zoomMax
+        val maxZ = zoomMax   // vẫn hiện 5×/10× khi quay; bấm vào sẽ báo nếu bị giới hạn
         for (z in listOf(2f, 5f, 10f)) if (z <= maxZ + 0.01f) stops += z
         if (stops.size < 2) { zoomBar.visibility = View.INVISIBLE; return }
         zoomBar.visibility = View.VISIBLE
@@ -695,18 +711,42 @@ class MainActivity : AppCompatActivity() {
                 textSize = if (on) 14f else 13f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 text = if (on) fmt(zoomNow) + "×" else fmt(z)
-                setTextColor(if (on) 0xFFF2B134.toInt() else if (videoMode) Color.WHITE else 0xFF333333.toInt())
+                val blocked = videoMode && z > videoCap() + 0.01f
+                setTextColor(if (on) 0xFFF2B134.toInt() else if (blocked) 0x66FFFFFF else if (videoMode) Color.WHITE else 0xFF333333.toInt())
                 if (on) background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0xFF111111.toInt()) }
-                setOnClickListener { setZoom(z) }
+                setOnClickListener { setZoom(z, fromButton = true) }
             }
             val lp = LinearLayout.LayoutParams(size, size).apply { marginStart = dp(3f).toInt(); marginEnd = dp(3f).toInt() }
             zoomBar.addView(tv, lp)
         }
     }
 
-    private fun setZoom(z: Float) {
+    /**
+     * Quy tắc quay video: 60fps hoặc 4K chỉ chạy được trên ống kính chính.
+     * Zoom từ 5× trở lên (chuyển sang ống kính tele) sẽ làm camera treo → chặn ở 4×.
+     */
+    private fun videoCap(): Float {
+        var cap = videoZoomLimit
+        if (videoMode && (s.fps == "60" || s.vidRes == "uhd")) cap = min(cap, 4f)
+        return cap
+    }
+    private fun capReason(): String = listOfNotNull(if (s.fps == "60") "60fps" else null, if (s.vidRes == "uhd") "4K" else null).joinToString(" ")
+    private var lastCapToast = 0L
+
+    private fun setZoom(z: Float, fromButton: Boolean = false) {
         val cam = camera ?: return
-        val v = z.coerceIn(zoomMin, if (videoMode) min(zoomMax, videoZoomLimit) else zoomMax)
+        val cap = if (videoMode) min(zoomMax, videoCap()) else zoomMax
+        if (videoMode && z > cap + 0.01f) {
+            val now = SystemClock.elapsedRealtime()
+            if (fromButton || now - lastCapToast > 2500) {
+                lastCapToast = now
+                val why = capReason()
+                toast(if (why.isNotEmpty()) "Không thể quay video $why ở ${fmt(z)}× – tối đa ${fmt(cap)}×. Chọn 1080p 30fps trong Cài đặt để zoom xa hơn."
+                      else "Máy không quay được ở ${fmt(z)}× – tối đa ${fmt(cap)}×")
+            }
+            if (fromButton) return          // bấm nút 5×/10×: không đổi zoom
+        }
+        val v = z.coerceIn(zoomMin, cap)
         cam.cameraControl.setZoomRatio(v)
         zoomBig.text = fmt(v) + "×"
         zoomBig.animate().cancel(); zoomBig.alpha = 0.9f
@@ -717,7 +757,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupGestures() {
         val scale = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
-                setZoom(zoomNow * d.scaleFactor); zoomNow = (zoomNow * d.scaleFactor).coerceIn(zoomMin, zoomMax); return true
+                setZoom(zoomNow * d.scaleFactor); zoomNow = (zoomNow * d.scaleFactor).coerceIn(zoomMin, if (videoMode) min(zoomMax, videoCap()) else zoomMax); return true
             }
         })
         var downTime = 0L
