@@ -86,6 +86,9 @@ class Settings(ctx: Context) {
     var badge: String
         get() = str("badge", "Điểm danh")
         set(v) = putStr("badge", v)
+    var timeFont: String
+        get() = str("timeFont", "barlow:m")
+        set(v) = putStr("timeFont", v)
     var textColor: Int
         get() = p.getInt("textColor", 0xFFFFFFFF.toInt())
         set(v) = p.edit().putInt("textColor", v).apply()

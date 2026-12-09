@@ -3,6 +3,9 @@ package com.chinh.cameragio
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Rect
+import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -26,7 +29,9 @@ data class StampData(
     val art: String = "",
     val template: String = "time",
     val badge: String = "Điểm danh",
-    val color: Int = Color.WHITE
+    val color: Int = Color.WHITE,
+    val note: String = "",              // Ghi chú: luôn nằm dưới cùng, có khung nền mờ
+    val timeFont: String = "barlow:m"   // font số giờ "họ:độ đậm" (b = đậm, m = vừa, l = mảnh)
 ) {
     companion object {
         private val DOW = arrayOf("Chủ Nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy")
@@ -53,6 +58,42 @@ class StampRenderer(ctx: Context) {
     private val oswaldRegular: Typeface = ResourcesCompat.getFont(ctx, R.font.oswald_regular) ?: Typeface.DEFAULT
     private val roboto: Typeface = ResourcesCompat.getFont(ctx, R.font.roboto_regular) ?: Typeface.DEFAULT
     private val robotoMedium: Typeface = ResourcesCompat.getFont(ctx, R.font.roboto_medium) ?: Typeface.DEFAULT_BOLD
+    private val app = ctx.applicationContext
+    private val fontCache = HashMap<String, Typeface>()
+
+    companion object {
+        /** 10 họ font số cho phần giờ (file res/font/t_<họ>_<b|m|l>.ttf, chỉ chứa chữ số). */
+        val FONTS = listOf(
+            "barlow" to "Barlow Condensed", "oswald" to "Oswald", "saira" to "Saira Extra Condensed",
+            "antonio" to "Antonio", "teko" to "Teko", "robotoc" to "Roboto Condensed",
+            "bigsh" to "Big Shoulders", "firac" to "Fira Sans Condensed", "sofiax" to "Sofia Sans Condensed",
+            "encodec" to "Encode Sans Condensed"
+        )
+        val WEIGHTS = listOf("b" to "Đậm", "m" to "Vừa", "l" to "Mảnh")
+
+        /** Chuẩn hóa: "barlow" (bản cũ) → "barlow:m". */
+        fun norm(key: String): Pair<String, String> {
+            val p = key.split(':')
+            val fam = p.getOrNull(0)?.takeIf { f -> FONTS.any { it.first == f } } ?: "barlow"
+            val w = p.getOrNull(1)?.takeIf { x -> WEIGHTS.any { it.first == x } } ?: "m"
+            return fam to w
+        }
+        fun label(key: String): String {
+            val (f, w) = norm(key)
+            return (FONTS.first { it.first == f }.second) + " · " + WEIGHTS.first { it.first == w }.second
+        }
+    }
+
+    /** Typeface của font số giờ (nạp 1 lần rồi giữ lại). */
+    fun timeTypeface(key: String): Typeface {
+        val (f, w) = norm(key)
+        return fontCache.getOrPut("$f:$w") {
+            val id = app.resources.getIdentifier("t_${f}_$w", "font", app.packageName)
+            (if (id != 0) try { ResourcesCompat.getFont(app, id) } catch (_: Exception) { null } else null) ?: oswaldRegular
+        }
+    }
+    private val box = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bounds = Rect()
     private val text = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; color = 0xFF1A1A1A.toInt() }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -63,9 +104,10 @@ class StampRenderer(ctx: Context) {
         val base = if (baseOverride > 0f) baseOverride else min(w, h).toFloat()
         val u = base / 1080f * 100f
         val m = base * 0.04f
-        val bottom = h - base * 0.043f - 0.1f * u
+        var bottom = h - base * 0.043f - 0.1f * u
         text.color = d.color
         text.setShadowLayer(u * 0.06f, 0f, u * 0.02f, 0x8C000000.toInt())
+        if (d.note.isNotBlank()) bottom = drawNote(c, w, d, u, m, bottom)
         val top = if (d.template == "checkin") drawCheckin(c, w, d, u, m, bottom) else drawTimeLoc(c, w, d, u, m, bottom)
         if (d.art.isNotBlank()) drawArt(c, w, d.art, u, m, top - 0.22f * u)
     }
@@ -81,11 +123,16 @@ class StampRenderer(ctx: Context) {
         for (i in lines.indices.reversed()) { c.drawText(lines[i], m, y, text); y -= lh }
         y -= if (lines.isEmpty()) 0.1f * u else 0.2f * u
 
-        val ts = 1.3f * u
-        text.typeface = oswaldMedium; text.textSize = ts
+        // Số giờ: font chọn trong Sửa Nhanh. Cỡ chữ tự canh để chữ số luôn cao bằng nhau dù đổi font.
+        text.typeface = timeTypeface(d.timeFont)
+        text.textSize = 100f
+        text.getTextBounds("0", 0, 1, bounds)
+        val digitH = (-bounds.top).coerceAtLeast(1).toFloat()
+        text.textSize = 0.98f * u * 100f / digitH
         val tw = text.measureText(d.time)
         c.drawText(d.time, m, y, text)
-        val top = y - ts * 0.74f
+        text.getTextBounds("0", 0, 1, bounds)
+        val top = y + bounds.top
         val bx = m + tw + 0.28f * u
         fill.color = YELLOW
         c.drawRect(bx, top, bx + 0.07f * u, y, fill)
@@ -139,6 +186,26 @@ class StampRenderer(ctx: Context) {
         text.color = saveShadow
         text.setShadowLayer(u * 0.06f, 0f, u * 0.02f, 0x8C000000.toInt())
         return bTop
+    }
+
+    // ---------- Ghi chú: dòng dưới cùng, khung nền mờ chuyển màu ----------
+    private fun drawNote(c: Canvas, w: Int, d: StampData, u: Float, m: Float, bottom: Float): Float {
+        val fs = 0.44f * u
+        text.typeface = roboto; text.textSize = fs
+        val padX = 0.32f * u
+        val lines = wrap(d.note, w - m * 2 - padX * 2)
+        val lh = fs * 1.32f
+        val boxH = lh * lines.size + fs * 0.75f
+        val textW = lines.maxOf { text.measureText(it) }
+        val boxW = minOf(w - m * 2, maxOf(textW + padX * 2, w * 0.72f))
+        val top = bottom + fs * 0.35f - boxH
+        box.shader = LinearGradient(m, 0f, m + boxW, 0f,
+            intArrayOf(0x8C4A4A4A.toInt(), 0x5C4A4A4A, 0x264A4A4A), floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP)
+        val r = 0.14f * u
+        c.drawRoundRect(RectF(m - 0.06f * u, top, m - 0.06f * u + boxW, top + boxH), r, r, box)
+        var y = top + fs * 0.38f + fs * 0.95f
+        for (l in lines) { c.drawText(l, m + padX - 0.06f * u, y, text); y += lh }
+        return top - 0.3f * u
     }
 
     // ---------- Kiểu chữ nghệ thuật: chữ vàng to, viền tối ----------

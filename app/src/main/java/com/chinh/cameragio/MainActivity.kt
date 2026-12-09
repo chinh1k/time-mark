@@ -46,6 +46,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraState
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -78,6 +79,7 @@ import androidx.core.view.WindowInsetsCompat
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import androidx.exifinterface.media.ExifInterface
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -132,6 +134,12 @@ class MainActivity : AppCompatActivity() {
     private var recStart = 0L
     private var videoRotation = Surface.ROTATION_0
     private var effectOnPreview = false
+    // ---- Chống đứng camera ----
+    @Volatile private var lastFrameAt = 0L        // thời điểm khung hình video gần nhất (nhịp tim)
+    private var safeVideo = false                 // đã gặp lỗi: quay video chế độ an toàn (1080p, 30fps, không chống rung)
+    private var videoZoomLimit = Float.MAX_VALUE  // máy không chịu zoom cao khi quay → giới hạn
+    private var lastRecover = 0L
+    private var bindSeq = 0
     private var panelOverlay = false      // thanh dưới đang phủ (trong suốt) lên khung ảnh
     private var fullQ = 2f                // tỉ lệ cao/rộng của tỉ lệ "Full" (theo màn hình)
     // Lớp chữ video vẽ sẵn thành ảnh, chỉ vẽ lại khi đổi phút / đổi địa chỉ → không nháy
@@ -148,6 +156,8 @@ class MainActivity : AppCompatActivity() {
     private var stampTemplate = "time"
     private var stampBadge = "Điểm danh"
     private var stampColor = Color.WHITE
+    private var stampNote = ""
+    private var stampFont = "barlow"
     private var busy = false
     private var counting = false
     private var supportedModes = listOf<String>()
@@ -165,6 +175,8 @@ class MainActivity : AppCompatActivity() {
         if (res[Manifest.permission.CAMERA] == true || has(Manifest.permission.CAMERA)) startCamera()
         else toast("Cần quyền Camera để chụp ảnh")
         if (loc.hasPermission()) loc.start()
+        lastFrameAt = 0L
+        main.removeCallbacks(watchdog); main.postDelayed(watchdog, 3000)
     }
 
     // ---------------------------------------------------------------- vòng đời
@@ -235,6 +247,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         orientationListener.disable()
+        main.removeCallbacks(watchdog)
         loc.stop()
         if (recording != null) stopRecording()
         super.onPause()
@@ -369,7 +382,11 @@ class MainActivity : AppCompatActivity() {
         btnSwitch.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (v) 0x59000000 else 0xFFF1F1F1.toInt()) }
         btnSwitch.imageTintList = ColorStateList.valueOf(ink)
         zoomBar.background = GradientDrawable().apply { cornerRadius = dp(30f); setColor(if (v) 0x59000000 else 0xFFF1F1F1.toInt()) }
-        thumb.background = GradientDrawable().apply { cornerRadius = dp(10f); setColor(0xFFEEEEEE.toInt()); setStroke(dp(2f).toInt(), ink) }
+        // Ảnh nhỏ cắt theo khung bo góc, viền vẽ đè lên trên → không còn góc vuông lòi ra
+        thumb.background = GradientDrawable().apply { cornerRadius = dp(10f); setColor(0xFFEEEEEE.toInt()) }
+        thumb.foreground = GradientDrawable().apply { cornerRadius = dp(10f); setColor(Color.TRANSPARENT); setStroke(dp(2f).toInt(), ink) }
+        thumb.clipToOutline = true
+        thumb.setPadding(0, 0, 0, 0)
         shutter.light = v
         shutter.videoMode = videoMode
         buildZoomBar()
@@ -412,7 +429,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun stampData(): StampData {
         val addr = if (!s.showAddr) "" else s.manualAddr.trim().ifEmpty { gpsAddr.ifEmpty { "Đang lấy vị trí…" } }
-        return StampData.now(addr).copy(extras = stampExtras, art = stampArt, template = stampTemplate, badge = stampBadge, color = stampColor)
+        return StampData.now(addr).copy(extras = stampExtras, art = stampArt, template = stampTemplate, badge = stampBadge, color = stampColor, note = stampNote, timeFont = stampFont)
     }
 
     /** Đọc lại cài đặt dấu giờ sau khi sửa ở Sửa Nhanh / Mẫu. */
@@ -422,8 +439,9 @@ class MainActivity : AppCompatActivity() {
         f("company", "Công ty")
         f("name", "Họ tên")
         for (c in s.customFields) if (c.on && (c.value.isNotBlank() || c.label.isNotBlank())) ex += if (c.label.isBlank()) c.value else if (c.value.isBlank()) c.label else "${c.label}: ${c.value}"
-        f("note", "Ghi chú")
         stampExtras = ex
+        stampNote = if (s.fieldOn("note") && s.fieldText("note").isNotBlank()) "Ghi chú: ${s.fieldText("note")}" else ""
+        stampFont = s.timeFont
         stampArt = if (s.fieldOn("art")) s.fieldText("art") else ""
         stampTemplate = s.template
         stampBadge = s.badge.ifBlank { "Điểm danh" }
@@ -433,7 +451,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openQuickEdit() {
         if (recording != null) return
-        QuickEditSheet(this, s, { refreshStamp() }, { openTemplates() }).show()
+        QuickEditSheet(this, s, renderer, { refreshStamp() }, { openTemplates() }).show()
     }
 
     private fun openTemplates() {
@@ -543,13 +561,13 @@ class MainActivity : AppCompatActivity() {
                 imageCapture = ic
                 camera = cp.bindToLifecycle(this, selector, preview, ic)
             } else {
-                val q = when (s.vidRes) { "hd" -> Quality.HD; "uhd" -> Quality.UHD; else -> Quality.FHD }
+                val q = if (safeVideo && s.vidRes == "uhd") Quality.FHD else when (s.vidRes) { "hd" -> Quality.HD; "uhd" -> Quality.UHD; else -> Quality.FHD }
                 val recorder = Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
                     .setAspectRatio(AspectRatio.RATIO_16_9)
                     .build()
                 val vb = VideoCapture.Builder(recorder).setTargetRotation(rotation)
-                if (!simple) {
+                if (!simple && !safeVideo) {
                     if (s.fps == "60") vb.setTargetFrameRate(Range(60, 60))
                     if (s.stab) vb.setVideoStabilizationEnabled(true)
                 }
@@ -579,8 +597,57 @@ class MainActivity : AppCompatActivity() {
             return
         }
         observeZoom()
+        watchCamera()
         applyFlash()
         applyUi()
+    }
+
+    /**
+     * Theo dõi camera: nếu báo lỗi nặng, hoặc hình đứng (không có khung hình mới), tự khởi động lại.
+     * Hay gặp khi quay 4K/60fps rồi zoom 5×/10× sang ống kính tele không hỗ trợ cấu hình đó.
+     */
+    private fun watchCamera() {
+        val cam = camera ?: return
+        val seq = ++bindSeq
+        lastFrameAt = 0L
+        cam.cameraInfo.cameraState.removeObservers(this)
+        cam.cameraInfo.cameraState.observe(this) { st ->
+            if (seq == bindSeq && st.error?.type == CameraState.ErrorType.CRITICAL) recoverCamera("lỗi camera")
+        }
+        // Khung ngắm phải chạy trong 4 giây sau khi mở, không thì mở lại
+        main.postDelayed({
+            if (seq == bindSeq && !isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                previewView.previewStreamState.value != PreviewView.StreamState.STREAMING) recoverCamera("không lên hình")
+        }, 4000)
+    }
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            val t = lastFrameAt
+            if (videoMode && t > 0 && SystemClock.elapsedRealtime() - t > 2500 &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) recoverCamera("đứng hình")
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    private fun recoverCamera(why: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRecover < 3000 || isFinishing) return
+        lastRecover = now
+        Log.w("CameraGio", "recover: $why, zoom=$zoomNow")
+        lastFrameAt = 0L
+        if (recording != null) stopRecording()
+        if (videoMode) {
+            if (safeVideo && zoomNow > 2.01f) {
+                // Đã an toàn mà vẫn đứng khi zoom xa → máy không quay được ở mức zoom này
+                videoZoomLimit = max(2f, zoomNow / 2f)
+                toast("Máy không quay được ở mức zoom này, giới hạn ${fmt(videoZoomLimit)}×")
+            } else {
+                safeVideo = true
+                toast("Camera bị đứng, đang mở lại (1080p 30fps)…")
+            }
+        } else toast("Camera bị đứng, đang mở lại…")
+        main.postDelayed({ bindCamera(simple = true) }, 300)
     }
 
     private fun flashMode() = when (s.flash) {
@@ -614,7 +681,8 @@ class MainActivity : AppCompatActivity() {
         val stops = mutableListOf<Float>()
         if (zoomMin < 0.95f) stops += zoomMin
         stops += 1f
-        for (z in listOf(2f, 5f, 10f)) if (z <= zoomMax + 0.01f) stops += z
+        val maxZ = if (videoMode) min(zoomMax, videoZoomLimit) else zoomMax
+        for (z in listOf(2f, 5f, 10f)) if (z <= maxZ + 0.01f) stops += z
         if (stops.size < 2) { zoomBar.visibility = View.INVISIBLE; return }
         zoomBar.visibility = View.VISIBLE
         val active = stops.lastOrNull { it <= zoomNow + 0.01f } ?: stops.first()
@@ -638,7 +706,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setZoom(z: Float) {
         val cam = camera ?: return
-        val v = z.coerceIn(zoomMin, zoomMax)
+        val v = z.coerceIn(zoomMin, if (videoMode) min(zoomMax, videoZoomLimit) else zoomMax)
         cam.cameraControl.setZoomRatio(v)
         zoomBig.text = fmt(v) + "×"
         zoomBig.animate().cancel(); zoomBig.alpha = 0.9f
@@ -810,6 +878,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- quay video
 
     private fun drawVideoStamp(fr: Frame) {
+        lastFrameAt = SystemClock.elapsedRealtime()
         val c = fr.overlayCanvas
         c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (!s.stamp) return

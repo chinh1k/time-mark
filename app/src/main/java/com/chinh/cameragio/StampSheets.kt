@@ -75,6 +75,7 @@ private abstract class BottomSheet(protected val act: Activity) {
 class QuickEditSheet(
     activity: Activity,
     private val s: Settings,
+    private val renderer: StampRenderer,
     private val onChange: () -> Unit,
     private val openTemplates: () -> Unit
 ) {
@@ -126,6 +127,7 @@ class QuickEditSheet(
             if (s.template == "checkin") {
                 addRow(null, "Nhãn: ${s.badge}", true) { editText("Nhãn chấm công", s.badge) { v -> s.badge = v.ifBlank { "Điểm danh" } } }
             }
+            addRow(null, "Font giờ: " + StampRenderer.label(s.timeFont), true) { pickFont() }
             for ((k, label) in listOf("company" to "Công ty", "name" to "Họ tên", "art" to "Kiểu chữ nghệ thuật", "note" to "Ghi chú")) {
                 val v = s.fieldText(k)
                 val shown = if (v.isBlank()) label else "$label: $v"
@@ -194,6 +196,58 @@ class QuickEditSheet(
             row.setOnClickListener { editCustom(i, f) }
             list.addView(row)
             list.addView(divider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply { marginStart = dp(88) })
+        }
+
+        /** Bảng chọn font giờ: 3 độ đậm ở trên, 10 font bên dưới (mỗi dòng xem trước "01:44"). */
+        private fun pickFont() {
+            var (fam, wt) = StampRenderer.norm(s.timeFont)
+            val root = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), 0) }
+            val seg = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; background = round(0xFFEEEEEE.toInt(), 10); setPadding(dp(3), dp(3), dp(3), dp(3)) }
+            root.addView(seg, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val list = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            val scroll = ScrollView(act).apply { addView(list) }
+            root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (act.resources.displayMetrics.heightPixels * 0.55f).toInt()))
+            lateinit var dialog: AlertDialog
+            lateinit var draw: () -> Unit
+            draw = {
+                seg.removeAllViews()
+                for ((w, wl) in StampRenderer.WEIGHTS) {
+                    val on = w == wt
+                    seg.addView(TextView(act).apply {
+                        text = wl; textSize = 16f; gravity = Gravity.CENTER; setPadding(0, dp(9), 0, dp(9))
+                        setTextColor(if (on) 0xFF111111.toInt() else 0xFF666666.toInt())
+                        if (on) { background = round(Color.WHITE, 8); typeface = Typeface.DEFAULT_BOLD }
+                        setOnClickListener { wt = w; draw() }
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                }
+                list.removeAllViews()
+                for ((f, fl) in StampRenderer.FONTS) {
+                    val on = f == fam
+                    val row = LinearLayout(act).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(14), dp(4), dp(14), dp(4))
+                        background = round(if (on) 0xFFEAF1FE.toInt() else Color.WHITE, 10)
+                        setOnClickListener {
+                            fam = f; s.timeFont = "$f:$wt"; onChange(); render(); dialog.dismiss()
+                        }
+                    }
+                    row.addView(TextView(act).apply {
+                        text = "01:44"; textSize = 38f; setTextColor(0xFF111111.toInt())
+                        typeface = renderer.timeTypeface("$f:$wt"); includeFontPadding = false
+                    }, LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT))
+                    row.addView(TextView(act).apply {
+                        text = fl; textSize = 15f; setTextColor(if (on) 0xFF2F6BEB.toInt() else 0xFF444444.toInt())
+                        if (on) typeface = Typeface.DEFAULT_BOLD
+                        setPadding(dp(10), 0, 0, 0)
+                    }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)).apply { topMargin = dp(4) })
+                }
+            }
+            draw()
+            dialog = AlertDialog.Builder(act).setTitle("Font số giờ").setView(root)
+                .setPositiveButton("Dùng độ đậm này") { _, _ -> s.timeFont = "$fam:$wt"; onChange(); render() }
+                .setNegativeButton("Đóng", null).create()
+            dialog.show()
         }
 
         private fun editText(title: String, cur: String, save: (String) -> Unit) {

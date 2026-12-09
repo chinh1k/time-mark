@@ -115,14 +115,7 @@ class LocationHelper(
     private fun geocode(l: Location) {
         val seq = ++geoSeq
         geoExec.execute {
-            var addr: String? = null
-            try {
-                if (Geocoder.isPresent()) {
-                    @Suppress("DEPRECATION")
-                    val list = Geocoder(ctx, Locale("vi", "VN")).getFromLocation(l.latitude, l.longitude, 1)
-                    addr = list?.firstOrNull()?.getAddressLine(0)?.let { clean(it) }
-                }
-            } catch (_: Exception) { }
+            val addr: String? = try { bestAddress(l) } catch (_: Exception) { null }
             main.post {
                 if (seq != geoSeq) return@post   // đã có kết quả mới hơn
                 if (addr != null) {
@@ -137,6 +130,55 @@ class LocationHelper(
             }
         }
     }
+
+    private val plusCode = Regex("\\b[23456789CFGHJMPQRVWX]{2,8}\\+[23456789CFGHJMPQRVWX]{0,3}\\b")
+
+    /**
+     * Lấy địa chỉ đầy đủ nhất có thể (có số nhà / ngõ / đường):
+     * 1) Google: xin 5 kết quả, chọn kết quả đầu tiên có số nhà hoặc tên đường (không phải mã kiểu "XRJ2+2XW").
+     * 2) Nếu Google không có: hỏi OpenStreetMap (cần mạng).
+     * 3) Cuối cùng mới dùng kết quả Google chỉ có phường/xã.
+     */
+    private fun bestAddress(l: Location): String? {
+        var fallback: String? = null
+        if (Geocoder.isPresent()) {
+            @Suppress("DEPRECATION")
+            val list = try { Geocoder(ctx, Locale("vi", "VN")).getFromLocation(l.latitude, l.longitude, 5) } catch (_: Exception) { null }
+            if (!list.isNullOrEmpty()) {
+                val good = list.firstOrNull { a ->
+                    val line = a.getAddressLine(0) ?: ""
+                    val street = (a.subThoroughfare ?: a.thoroughfare ?: a.premises ?: "")
+                    line.isNotBlank() && street.isNotBlank() && !plusCode.containsMatchIn(street) && !plusCode.matches(line.substringBefore(',').trim())
+                }
+                if (good != null) return clean(good.getAddressLine(0))
+                fallback = list.firstOrNull()?.getAddressLine(0)?.let { clean(it) }
+            }
+        }
+        return osm(l) ?: fallback
+    }
+
+    /** Địa chỉ từ OpenStreetMap (Nominatim) – chỉ dùng khi có số nhà hoặc tên đường/ngõ. */
+    private fun osm(l: Location): String? = try {
+        val url = java.net.URL(String.format(Locale.US,
+            "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.6f&lon=%.6f&zoom=18&addressdetails=1&accept-language=vi",
+            l.latitude, l.longitude))
+        val con = (url.openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 6000; readTimeout = 6000
+            setRequestProperty("User-Agent", "TimeMark-Android/1.0 (personal camera app)")
+        }
+        val body = con.inputStream.bufferedReader().use { it.readText() }
+        con.disconnect()
+        val a = org.json.JSONObject(body).optJSONObject("address")
+        if (a == null) null else {
+            fun g(vararg k: String) = k.firstNotNullOfOrNull { key -> a.optString(key).takeIf { it.isNotBlank() } }
+            val house = g("house_number")
+            val road = g("road", "pedestrian", "footway", "path")
+            if (house == null && road == null) null
+            else listOfNotNull(house, road, g("hamlet", "neighbourhood", "quarter"), g("suburb", "village"),
+                g("city_district", "town", "county"), g("city", "state"))
+                .distinct().joinToString(", ")
+        }
+    } catch (_: Exception) { null }
 
     private fun clean(s: String): String {
         var r = s.trim()
