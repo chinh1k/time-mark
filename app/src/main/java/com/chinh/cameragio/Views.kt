@@ -81,3 +81,50 @@ class ShutterView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         }
     }
 }
+
+/** Một lựa chọn trong menu xổ xuống. */
+data class MenuOpt(val id: String, val label: String, val icon: Int)
+
+/** Menu xổ xuống ngay dưới nút (dùng cho Tỉ lệ và Flash). */
+object DropMenu {
+    fun show(anchor: View, opts: List<MenuOpt>, current: String, onPick: (String) -> Unit) {
+        val ctx = anchor.context
+        val d = ctx.resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        val box = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(14).toFloat() }
+        }
+        val pw = android.widget.PopupWindow(box, dp(210), android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        for (o in opts) {
+            val sel = o.id == current
+            val row = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                minimumHeight = dp(50)
+                setPadding(dp(16), dp(4), dp(14), dp(4))
+                if (sel) setBackgroundColor(0xFFEFF4FF.toInt())
+                setOnClickListener { pw.dismiss(); onPick(o.id) }
+            }
+            row.addView(android.widget.ImageView(ctx).apply {
+                setImageResource(o.icon)
+                if (sel) setColorFilter(0xFF2F6BEB.toInt())
+            }, android.widget.LinearLayout.LayoutParams(dp(24), dp(24)))
+            row.addView(android.widget.TextView(ctx).apply {
+                text = o.label; textSize = 16f
+                setTextColor(if (sel) 0xFF2F6BEB.toInt() else 0xFF222222.toInt())
+                if (sel) typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setPadding(dp(14), 0, 0, 0)
+            }, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (sel) row.addView(android.widget.ImageView(ctx).apply { setImageResource(R.drawable.ic_check) },
+                android.widget.LinearLayout.LayoutParams(dp(22), dp(22)))
+            box.addView(row)
+        }
+        pw.elevation = dp(10).toFloat()
+        pw.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        pw.isOutsideTouchable = true
+        // Canh mép phải menu thẳng mép phải nút
+        pw.showAsDropDown(anchor, anchor.width - dp(210), dp(2))
+    }
+}

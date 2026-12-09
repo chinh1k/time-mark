@@ -14,18 +14,28 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 /**
  * Trang "Cài đặt camera" toàn màn hình.
+ * Thay đổi chỉ áp dụng khi bấm "Lưu" (góc trên bên phải); lưu xong tự quay về màn hình chụp.
  * [supportedModes]: các chế độ chụp đặc biệt máy hỗ trợ (hdr, night, auto).
- * [onChange]: gọi với tên cài đặt vừa đổi.
+ * [onSaved]: gọi với danh sách cài đặt đã đổi.
  */
 class SettingsDialog(
     private val ctx: Context,
     private val s: Settings,
     private val supportedModes: List<String>,
-    private val onChange: (String) -> Unit
+    private val onSaved: (Set<String>) -> Unit
 ) {
+    // Bản nháp: chỉ ghi vào Settings khi bấm Lưu
+    private val draft = HashMap<String, String>()
+    private val draftBool = HashMap<String, Boolean>()
+    private fun getV(k: String) = draft[k] ?: s.get(k)
+    private fun getB(k: String) = draftBool[k] ?: s.getBool(k)
+
     private val d = ctx.resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
     private lateinit var body: LinearLayout
@@ -82,6 +92,12 @@ class SettingsDialog(
         head.addView(TextView(ctx).apply {
             text = "Cài đặt camera"; textSize = 19f; setTextColor(0xFF111111.toInt()); typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(8), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(TextView(ctx).apply {
+            text = "Lưu"; textSize = 17f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            background = round(0xFF2F6BEB.toInt(), 10)
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            setOnClickListener { save(dlg) }
         })
         root.addView(head)
 
@@ -95,8 +111,24 @@ class SettingsDialog(
         dlg.window?.apply {
             setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
             statusBarColor = Color.WHITE
+            WindowCompat.setDecorFitsSystemWindows(this, false)
+            WindowCompat.getInsetsController(this, decorView).isAppearanceLightStatusBars = true
+        }
+        // Chừa chỗ cho thanh thông báo / thanh điều hướng (không để tiêu đề đè lên giờ)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, ins ->
+            val b = ins.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(b.left, b.top, b.right, b.bottom)
+            ins
         }
         dlg.show()
+    }
+
+    private fun save(dlg: Dialog) {
+        val changed = HashSet<String>()
+        for ((k, v) in draft) if (s.get(k) != v) { s.set(k, v); changed += k }
+        for ((k, v) in draftBool) if (s.getBool(k) != v) { s.setBool(k, v); changed += k }
+        dlg.dismiss()
+        onSaved(changed)
     }
 
     private fun round(color: Int, r: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(r).toFloat() }
@@ -136,14 +168,14 @@ class SettingsDialog(
         val box = rowBox()
         box.addView(label(row.label, ""), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val seg = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; background = round(0xFFEEEEEE.toInt(), 9); setPadding(dp(2), dp(2), dp(2), dp(2)) }
-        val cur = s.get(row.key)
+        val cur = getV(row.key)
         for ((v, t) in row.opts) {
             val on = v == cur
             seg.addView(TextView(ctx).apply {
                 text = t; textSize = 14f; setPadding(dp(9), dp(6), dp(9), dp(6)); maxLines = 1
                 setTextColor(if (on) 0xFF111111.toInt() else 0xFF555555.toInt())
                 if (on) { background = round(Color.WHITE, 7); typeface = Typeface.DEFAULT_BOLD; elevation = d }
-                setOnClickListener { if (!on) { s.set(row.key, v); onChange(row.key); render() } }
+                setOnClickListener { if (!on) { draft[row.key] = v; render() } }
             })
         }
         box.addView(seg)
@@ -153,8 +185,8 @@ class SettingsDialog(
     private fun swRow(row: Row.Sw): View {
         val box = rowBox()
         box.addView(label(row.label, row.hint), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sw = SwitchCompat(ctx).apply { isChecked = s.getBool(row.key) }
-        sw.setOnCheckedChangeListener { _, c -> s.setBool(row.key, c); onChange(row.key) }
+        val sw = SwitchCompat(ctx).apply { isChecked = getB(row.key) }
+        sw.setOnCheckedChangeListener { _, c -> draftBool[row.key] = c }
         box.addView(sw)
         box.setOnClickListener { sw.toggle() }
         return box

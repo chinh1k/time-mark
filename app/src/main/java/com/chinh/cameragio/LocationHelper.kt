@@ -140,6 +140,8 @@ class LocationHelper(
 
     private fun clean(s: String): String {
         var r = s.trim()
+        // Bỏ mã vị trí Google (Plus Code) kiểu "XRJ2+2XW" khi chỗ đó không có số nhà
+        r = r.replace(Regex("\\b[23456789CFGHJMPQRVWX]{2,8}\\+[23456789CFGHJMPQRVWX]{0,3}\\b,?\\s*"), "")
         r = r.replace(Regex(",?\\s*(Việt Nam|Vietnam|Viet Nam)\\s*$", RegexOption.IGNORE_CASE), "")
         r = r.replace(Regex(",?\\s*\\d{5,6}\\s*(?=,|$)"), "")
         return r.trim().trimEnd(',').trim()

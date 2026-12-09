@@ -289,27 +289,29 @@ class MainActivity : AppCompatActivity() {
             btnSwitch.animate().rotationBy(180f).setDuration(300).start()
             bindCamera()
         }
-        btnFlash.setOnClickListener {
-            val order = if (videoMode) listOf("off", "torch") else listOf("off", "auto", "on", "torch")
-            val i = order.indexOf(s.flash)
-            s.flash = order[(i + 1) % order.size]
-            applyFlash(); applyUi()
-            toast("Flash: " + mapOf("off" to "Tắt", "auto" to "Tự động", "on" to "Bật", "torch" to "Luôn sáng")[s.flash])
+        // Flash: menu xổ xuống các chế độ đèn
+        btnFlash.setOnClickListener { v ->
+            val opts = if (videoMode) listOf(MenuOpt("off", "Tắt đèn", R.drawable.ic_flash_off), MenuOpt("torch", "Luôn sáng", R.drawable.ic_torch))
+            else listOf(MenuOpt("off", "Tắt đèn", R.drawable.ic_flash_off), MenuOpt("auto", "Tự động", R.drawable.ic_flash_auto),
+                MenuOpt("on", "Bật khi chụp", R.drawable.ic_flash_on), MenuOpt("torch", "Luôn sáng", R.drawable.ic_torch))
+            DropMenu.show(v, opts, s.flash) { id -> s.flash = id; applyFlash(); applyUi() }
         }
         findViewById<View>(R.id.btnTimer).setOnClickListener {
             val order = listOf("0", "3", "5", "10")
             s.timer = order[(order.indexOf(s.timer) + 1) % order.size]
             applyUi()
         }
-        findViewById<View>(R.id.btnRatio).setOnClickListener {
-            if (videoMode || recording != null) return@setOnClickListener
-            val order = listOf("3:4", "9:16", "1:1", "full")
-            s.ratio = order[(order.indexOf(s.ratio) + 1) % order.size]
-            applyUi(); bindCamera()
+        // Tỉ lệ: menu xổ xuống (video luôn 9:16)
+        findViewById<View>(R.id.btnRatio).setOnClickListener { v ->
+            if (recording != null) return@setOnClickListener
+            if (videoMode) { DropMenu.show(v, listOf(MenuOpt("9:16", "9:16 (video)", R.drawable.ic_ratio_916)), "9:16") { }; return@setOnClickListener }
+            val opts = listOf(MenuOpt("3:4", "3:4", R.drawable.ic_ratio_34), MenuOpt("9:16", "9:16", R.drawable.ic_ratio_916),
+                MenuOpt("1:1", "1:1", R.drawable.ic_ratio_11), MenuOpt("full", "Full màn hình", R.drawable.ic_ratio_full))
+            DropMenu.show(v, opts, s.ratio) { id -> if (id != s.ratio) { s.ratio = id; applyUi(); bindCamera() } }
         }
         findViewById<View>(R.id.btnSettings).setOnClickListener {
             if (recording != null) return@setOnClickListener
-            SettingsDialog(this, s, supportedModes) { key -> onSettingChanged(key) }.show()
+            SettingsDialog(this, s, supportedModes) { keys -> onSettingsSaved(keys) }.show()
         }
         findViewById<View>(R.id.btnLoc).setOnClickListener { editAddress() }
         findViewById<View>(R.id.btnEdit).setOnClickListener { openQuickEdit() }
@@ -319,14 +321,14 @@ class MainActivity : AppCompatActivity() {
         modePhoto.setOnClickListener { setMode(false) }
     }
 
-    private fun onSettingChanged(key: String) {
-        when (key) {
-            "photoRes", "ratio", "captureMode", "hq", "vidRes", "fps", "stab" -> bindCamera()
-            "stamp" -> if (videoMode) bindCamera()
-            "flash" -> applyFlash()
-        }
+    private fun onSettingsSaved(keys: Set<String>) {
+        val rebind = setOf("photoRes", "ratio", "captureMode", "hq", "vidRes", "fps", "stab")
+        if (keys.any { it in rebind } || ("stamp" in keys && videoMode)) bindCamera()
+        else if ("flash" in keys) applyFlash()
         applyUi()
+        if (keys.isNotEmpty()) toast("Đã lưu cài đặt")
     }
+
 
     private fun setMode(video: Boolean) {
         if (recording != null || video == videoMode) return
@@ -358,8 +360,8 @@ class MainActivity : AppCompatActivity() {
         val dim = if (v) 0xB3FFFFFF.toInt() else 0xFFAAAAAA.toInt()
         bottomPanel.setBackgroundColor(if (v) Color.TRANSPARENT else Color.WHITE)
         stage.setBackgroundColor(if (v) Color.BLACK else Color.WHITE)
-        modeVideo.setTextColor(if (v) ink else dim)
-        modePhoto.setTextColor(if (!v) ink else dim)
+        modeVideo.setTextColor(if (videoMode) ink else dim)
+        modePhoto.setTextColor(if (!videoMode) ink else dim)
         for (t in listOf(modeVideo, modePhoto, galleryLabel)) {
             if (v) t.setShadowLayer(6f, 0f, 1f, 0x99000000.toInt()) else t.setShadowLayer(0f, 0f, 0f, 0)
         }
@@ -395,10 +397,11 @@ class MainActivity : AppCompatActivity() {
             frame.layoutParams = lp
         }
         // Khung cao chạm xuống thanh công cụ → thanh công cụ trong suốt, phủ lên ảnh (như app mẫu)
-        val ov = videoMode || h > free + 2
+        val ov = videoMode || s.ratio == "9:16" || s.ratio == "full"
         if (ov != panelOverlay) { panelOverlay = ov; styleBottom() }
-        stampView.bottomInset = 0
         val overlap = max(0, h - free)
+        // 3:4 / 1:1 trên máy màn hình ngắn: thanh trắng che mép dưới vài px → đẩy chữ lên cho khỏi bị che
+        stampView.bottomInset = if (ov) 0 else overlap
         val mb = overlap + dp(10f).toInt()
         for ((id, extra) in listOf(R.id.btnLoc to 0, R.id.btnEdit to dp(52f).toInt(), R.id.btnTemplate to dp(104f).toInt())) {
             val b = findViewById<View>(id)
@@ -916,6 +919,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Mở ảnh / video vừa chụp bằng app mặc định của máy. */
     private fun openGallery() {
         val u = s.lastUri
         if (u.isNotEmpty()) {
@@ -929,4 +933,5 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
         } catch (_: Exception) { toast("Không tìm thấy app Thư viện ảnh") }
     }
+
 }
