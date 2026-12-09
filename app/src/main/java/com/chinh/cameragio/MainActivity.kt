@@ -1,0 +1,818 @@
+package com.chinh.cameragio
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.RectF
+import android.location.Location
+import android.media.MediaActionSound
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Log
+import android.util.Range
+import android.util.Size
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.OrientationEventListener
+import android.view.ScaleGestureDetector
+import android.view.Surface
+import android.view.View
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.AspectRatio
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.effects.Frame
+import androidx.camera.effects.OverlayEffect
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var s: Settings
+    private lateinit var renderer: StampRenderer
+    private lateinit var loc: LocationHelper
+
+    private lateinit var viewArea: FrameLayout
+    private lateinit var frame: FrameLayout
+    private lateinit var previewView: PreviewView
+    private lateinit var stampView: StampView
+    private lateinit var grid: GridOverlay
+    private lateinit var shutter: ShutterView
+    private lateinit var zoomBar: LinearLayout
+    private lateinit var zoomBig: TextView
+    private lateinit var countdown: TextView
+    private lateinit var focusRing: View
+    private lateinit var flashOverlay: View
+    private lateinit var thumb: ImageView
+    private lateinit var btnFlash: ImageButton
+    private lateinit var btnSwitch: ImageButton
+    private lateinit var txtRatio: TextView
+    private lateinit var txtTimer: TextView
+    private lateinit var icTimer: ImageView
+    private lateinit var recBox: View
+    private lateinit var recTime: TextView
+    private lateinit var modeVideo: TextView
+    private lateinit var modePhoto: TextView
+
+    private var provider: ProcessCameraProvider? = null
+    private var extensions: ExtensionsManager? = null
+    private var camera: Camera? = null
+    private var imageCapture: ImageCapture? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var overlayEffect: OverlayEffect? = null
+    private var recording: Recording? = null
+    private var recStart = 0L
+    private var videoRotation = Surface.ROTATION_0
+    private var effectOnPreview = false
+
+    private var lensFacing = CameraSelector.LENS_FACING_BACK
+    private var videoMode = false
+    private var rotation = Surface.ROTATION_0
+    private var gpsAddr = ""
+    private var busy = false
+    private var counting = false
+    private var supportedModes = listOf<String>()
+
+    private var zoomMin = 1f
+    private var zoomMax = 1f
+    private var zoomNow = 1f
+
+    private val main = Handler(Looper.getMainLooper())
+    private val overlayThread = HandlerThread("stamp-overlay").apply { start() }
+    private val overlayHandler by lazy { Handler(overlayThread.looper) }
+    private val sound = MediaActionSound()
+
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res[Manifest.permission.CAMERA] == true || has(Manifest.permission.CAMERA)) startCamera()
+        else toast("Cần quyền Camera để chụp ảnh")
+        if (loc.hasPermission()) loc.start()
+    }
+
+    // ---------------------------------------------------------------- vòng đời
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        s = Settings(this)
+        renderer = StampRenderer(this)
+        gpsAddr = s.lastAddr
+        loc = LocationHelper(this) { a -> gpsAddr = a; s.lastAddr = a; stampView.invalidate() }
+
+        bindViews()
+        stampView.renderer = renderer
+        stampView.dataProvider = { stampData() }
+        sound.load(MediaActionSound.SHUTTER_CLICK)
+        sound.load(MediaActionSound.START_VIDEO_RECORDING)
+        sound.load(MediaActionSound.STOP_VIDEO_RECORDING)
+
+        viewArea.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutFrame() }
+        setupGestures()
+        applyUi()
+        restoreThumb()
+
+        val need = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) need += Manifest.permission.WRITE_EXTERNAL_STORAGE
+        val missing = need.filter { !has(it) }
+        if (missing.isEmpty()) startCamera() else permLauncher.launch(missing.toTypedArray())
+    }
+
+    private val orientationListener by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(o: Int) {
+                if (o == ORIENTATION_UNKNOWN) return
+                val r = when (o) {
+                    in 45 until 135 -> Surface.ROTATION_270
+                    in 135 until 225 -> Surface.ROTATION_180
+                    in 225 until 315 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                if (r != rotation) {
+                    rotation = r
+                    imageCapture?.targetRotation = r
+                    if (recording == null) videoCapture?.targetRotation = r
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        orientationListener.enable()
+        if (loc.hasPermission()) loc.start()
+    }
+
+    override fun onPause() {
+        orientationListener.disable()
+        loc.stop()
+        if (recording != null) stopRecording()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        overlayEffect?.close()
+        overlayThread.quitSafely()
+        sound.release()
+        super.onDestroy()
+    }
+
+    private fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+    private fun dp(v: Float) = v * resources.displayMetrics.density
+
+    // ---------------------------------------------------------------- giao diện
+
+    private fun bindViews() {
+        viewArea = findViewById(R.id.viewArea)
+        frame = findViewById(R.id.frame)
+        previewView = findViewById(R.id.previewView)
+        stampView = findViewById(R.id.stamp)
+        grid = findViewById(R.id.grid)
+        shutter = findViewById(R.id.shutter)
+        zoomBar = findViewById(R.id.zoomBar)
+        zoomBig = findViewById(R.id.zoomBig)
+        countdown = findViewById(R.id.countdown)
+        focusRing = findViewById(R.id.focusRing)
+        flashOverlay = findViewById(R.id.flashOverlay)
+        thumb = findViewById(R.id.thumb)
+        btnFlash = findViewById(R.id.btnFlash)
+        btnSwitch = findViewById(R.id.btnSwitch)
+        txtRatio = findViewById(R.id.txtRatio)
+        txtTimer = findViewById(R.id.txtTimer)
+        icTimer = findViewById(R.id.icTimer)
+        recBox = findViewById(R.id.recBox)
+        recTime = findViewById(R.id.recTime)
+        modeVideo = findViewById(R.id.modeVideo)
+        modePhoto = findViewById(R.id.modePhoto)
+
+        previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
+
+        shutter.setOnClickListener { onShutter() }
+        btnSwitch.setOnClickListener {
+            if (recording != null) return@setOnClickListener
+            lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+            btnSwitch.animate().rotationBy(180f).setDuration(300).start()
+            bindCamera()
+        }
+        btnFlash.setOnClickListener {
+            val order = if (videoMode) listOf("off", "torch") else listOf("off", "auto", "on", "torch")
+            val i = order.indexOf(s.flash)
+            s.flash = order[(i + 1) % order.size]
+            applyFlash(); applyUi()
+            toast("Flash: " + mapOf("off" to "Tắt", "auto" to "Tự động", "on" to "Bật", "torch" to "Luôn sáng")[s.flash])
+        }
+        findViewById<View>(R.id.btnTimer).setOnClickListener {
+            val order = listOf("0", "3", "5", "10")
+            s.timer = order[(order.indexOf(s.timer) + 1) % order.size]
+            applyUi()
+        }
+        findViewById<View>(R.id.btnRatio).setOnClickListener {
+            if (videoMode || recording != null) return@setOnClickListener
+            val order = listOf("3:4", "9:16", "1:1")
+            s.ratio = order[(order.indexOf(s.ratio) + 1) % order.size]
+            applyUi(); bindCamera()
+        }
+        findViewById<View>(R.id.btnSettings).setOnClickListener {
+            if (recording != null) return@setOnClickListener
+            SettingsDialog(this, s, supportedModes) { key -> onSettingChanged(key) }.show()
+        }
+        findViewById<View>(R.id.btnLoc).setOnClickListener { editAddress() }
+        findViewById<View>(R.id.btnGallery).setOnClickListener { openGallery() }
+        modeVideo.setOnClickListener { setMode(true) }
+        modePhoto.setOnClickListener { setMode(false) }
+    }
+
+    private fun onSettingChanged(key: String) {
+        when (key) {
+            "photoRes", "ratio", "captureMode", "hq", "vidRes", "fps", "stab" -> bindCamera()
+            "flash" -> applyFlash()
+        }
+        applyUi()
+    }
+
+    private fun setMode(video: Boolean) {
+        if (recording != null || video == videoMode) return
+        videoMode = video
+        if (video && s.flash in listOf("auto", "on")) s.flash = "off"
+        applyUi(); bindCamera()
+    }
+
+    private fun applyUi() {
+        btnFlash.setImageResource(when (s.flash) {
+            "auto" -> R.drawable.ic_flash_auto; "on" -> R.drawable.ic_flash_on
+            "torch" -> R.drawable.ic_torch; else -> R.drawable.ic_flash_off
+        })
+        txtRatio.text = if (videoMode) "9:16" else s.ratio
+        if (s.timer == "0") { icTimer.visibility = View.VISIBLE; txtTimer.visibility = View.GONE }
+        else { icTimer.visibility = View.GONE; txtTimer.visibility = View.VISIBLE; txtTimer.text = "${s.timer}s" }
+        grid.visibility = if (s.grid) View.VISIBLE else View.GONE
+        stampView.visibility = if (s.stamp && !(videoMode && effectOnPreview)) View.VISIBLE else View.INVISIBLE
+        shutter.videoMode = videoMode
+        modeVideo.setTextColor(if (videoMode) 0xFF111111.toInt() else 0xFFAAAAAA.toInt())
+        modePhoto.setTextColor(if (!videoMode) 0xFF111111.toInt() else 0xFFAAAAAA.toInt())
+        stampView.invalidate()
+        layoutFrame()
+    }
+
+    /** Khung ngắm đúng tỉ lệ ảnh sẽ lưu (3:4, 9:16, 1:1), đặt sát mép trên. */
+    private fun layoutFrame() {
+        val aw = viewArea.width; val ah = viewArea.height
+        if (aw == 0 || ah == 0) return
+        val q = if (videoMode) 16f / 9f else when (s.ratio) { "9:16" -> 16f / 9f; "1:1" -> 1f; else -> 4f / 3f }
+        var w = aw; var h = (aw * q).toInt()
+        if (h > ah) { h = ah; w = (ah / q).toInt() }
+        val lp = frame.layoutParams as FrameLayout.LayoutParams
+        if (lp.width != w || lp.height != h) {
+            lp.width = w; lp.height = h
+            lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            frame.layoutParams = lp
+        }
+    }
+
+    private fun stampData(): StampData {
+        val addr = if (!s.showAddr) "" else s.manualAddr.trim().ifEmpty { gpsAddr.ifEmpty { "Đang lấy vị trí…" } }
+        return StampData.now(addr)
+    }
+
+    private fun editAddress() {
+        val input = EditText(this).apply {
+            setText(s.manualAddr); hint = "Để trống = tự động theo GPS"; minLines = 2
+        }
+        val pad = dp(20f).toInt()
+        val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(input) }
+        AlertDialog.Builder(this)
+            .setTitle("Địa chỉ trên ảnh")
+            .setMessage(if (gpsAddr.isNotEmpty()) "GPS: $gpsAddr" else "Chưa có vị trí GPS")
+            .setView(box)
+            .setPositiveButton("Lưu") { _, _ -> s.manualAddr = input.text.toString(); stampView.invalidate() }
+            .setNeutralButton("Lấy lại GPS") { _, _ ->
+                s.manualAddr = ""; toast("Đang lấy vị trí…")
+                if (loc.hasPermission()) loc.refresh() else permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                stampView.invalidate()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- camera
+
+    private fun startCamera() {
+        val f = ProcessCameraProvider.getInstance(this)
+        f.addListener({
+            provider = f.get()
+            try {
+                val ef = ExtensionsManager.getInstanceAsync(this, provider!!)
+                ef.addListener({
+                    extensions = try { ef.get() } catch (e: Exception) { null }
+                    detectModes()
+                    bindCamera()
+                }, ContextCompat.getMainExecutor(this))
+            } catch (e: Exception) {
+                bindCamera()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun detectModes() {
+        val em = extensions ?: return
+        val sel = CameraSelector.Builder().requireLensFacing(CameraSelector.LENS_FACING_BACK).build()
+        val list = mutableListOf<String>()
+        try {
+            if (em.isExtensionAvailable(sel, ExtensionMode.AUTO)) list += "auto"
+            if (em.isExtensionAvailable(sel, ExtensionMode.HDR)) list += "hdr"
+            if (em.isExtensionAvailable(sel, ExtensionMode.NIGHT)) list += "night"
+        } catch (_: Exception) { }
+        supportedModes = list
+    }
+
+    private fun bindCamera(simple: Boolean = false) {
+        val cp = provider ?: return
+        cp.unbindAll()
+        overlayEffect?.close(); overlayEffect = null
+        camera = null; imageCapture = null; videoCapture = null; effectOnPreview = false
+
+        var selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+        try {
+            if (!cp.hasCamera(selector)) {
+                lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+            }
+        } catch (_: Exception) { }
+
+        val wide = videoMode || s.ratio == "9:16"
+        val ratio = if (wide) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
+        val ratioStrategy = AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+
+        val preview = Preview.Builder()
+            .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratioStrategy).build())
+            .build()
+        preview.setSurfaceProvider(previewView.surfaceProvider)
+
+        try {
+            if (!videoMode) {
+                // Chế độ HDR / Đêm của chính hãng (nếu máy hỗ trợ)
+                val mode = when (s.captureMode) { "hdr" -> ExtensionMode.HDR; "night" -> ExtensionMode.NIGHT; "auto" -> ExtensionMode.AUTO; else -> ExtensionMode.NONE }
+                val em = extensions
+                var usingExt = false
+                if (!simple && mode != ExtensionMode.NONE && em != null && em.isExtensionAvailable(selector, mode)) {
+                    selector = em.getExtensionEnabledCameraSelector(selector, mode); usingExt = true
+                }
+                val rs = ResolutionSelector.Builder().setAspectRatioStrategy(ratioStrategy)
+                when (s.photoRes) {
+                    "12" -> rs.setResolutionStrategy(ResolutionStrategy(if (wide) Size(4000, 2250) else Size(4000, 3000), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                    "8" -> rs.setResolutionStrategy(ResolutionStrategy(if (wide) Size(3264, 1836) else Size(3264, 2448), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                    else -> {
+                        rs.setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                        // Cho phép dùng độ phân giải cao nhất của cảm biến (50MP, 108MP...)
+                        if (!simple && !usingExt) rs.setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                    }
+                }
+                val ic = ImageCapture.Builder()
+                    .setCaptureMode(if (s.hq) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setJpegQuality(100)
+                    .setFlashMode(flashMode())
+                    .setTargetRotation(rotation)
+                    .setResolutionSelector(rs.build())
+                    .build()
+                imageCapture = ic
+                camera = cp.bindToLifecycle(this, selector, preview, ic)
+            } else {
+                val q = when (s.vidRes) { "hd" -> Quality.HD; "uhd" -> Quality.UHD; else -> Quality.FHD }
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+                    .setAspectRatio(AspectRatio.RATIO_16_9)
+                    .build()
+                val vb = VideoCapture.Builder(recorder).setTargetRotation(rotation)
+                if (!simple) {
+                    if (s.fps == "60") vb.setTargetFrameRate(Range(60, 60))
+                    if (s.stab) vb.setVideoStabilizationEnabled(true)
+                }
+                val vc = vb.build()
+                videoCapture = vc
+                val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(vc)
+                if (s.stamp) {
+                    // Dấu giờ được vẽ thẳng vào từng khung hình video
+                    // Bình thường chỉ vẽ lên video (khung ngắm đã có lớp chữ riêng).
+                    // Dự phòng: vẽ lên cả khung ngắm lẫn video nếu máy không hỗ trợ cách trên.
+                    val targets = if (simple) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else CameraEffect.VIDEO_CAPTURE
+                    effectOnPreview = simple
+                    val fx = OverlayEffect(targets, 0, overlayHandler) { e -> Log.e("CameraGio", "overlay", e) }
+                    fx.setOnDrawListener { fr -> drawVideoStamp(fr); true }
+                    overlayEffect = fx
+                    group.addEffect(fx)
+                }
+                camera = cp.bindToLifecycle(this, selector, group.build())
+            }
+        } catch (e: Exception) {
+            Log.e("CameraGio", "bind failed", e)
+            if (!simple) {
+                if (videoMode && s.fps == "60") toast("Máy không hỗ trợ 60fps ở độ phân giải này")
+                bindCamera(simple = true); return
+            }
+            toast("Không mở được camera: ${e.message}")
+            return
+        }
+        observeZoom()
+        applyFlash()
+        applyUi()
+    }
+
+    private fun flashMode() = when (s.flash) {
+        "auto" -> ImageCapture.FLASH_MODE_AUTO; "on" -> ImageCapture.FLASH_MODE_ON; else -> ImageCapture.FLASH_MODE_OFF
+    }
+
+    private fun applyFlash() {
+        imageCapture?.flashMode = flashMode()
+        val cam = camera ?: return
+        if (cam.cameraInfo.hasFlashUnit()) cam.cameraControl.enableTorch(s.flash == "torch")
+    }
+
+    // ---------------------------------------------------------------- zoom, lấy nét
+
+    private fun observeZoom() {
+        val cam = camera ?: return
+        cam.cameraInfo.zoomState.removeObservers(this)
+        cam.cameraInfo.zoomState.observe(this) { z ->
+            zoomMin = z.minZoomRatio; zoomMax = z.maxZoomRatio; zoomNow = z.zoomRatio
+            buildZoomBar()
+        }
+    }
+
+    private fun fmt(z: Float): String {
+        val r = Math.round(z * 10) / 10f
+        val t = if (r == r.toInt().toFloat()) r.toInt().toString() else r.toString()
+        return if (t.startsWith("0.")) t.substring(1) else t
+    }
+
+    private fun buildZoomBar() {
+        val stops = mutableListOf<Float>()
+        if (zoomMin < 0.95f) stops += zoomMin
+        stops += 1f
+        for (z in listOf(2f, 5f, 10f)) if (z <= zoomMax + 0.01f) stops += z
+        if (stops.size < 2) { zoomBar.visibility = View.INVISIBLE; return }
+        zoomBar.visibility = View.VISIBLE
+        val active = stops.lastOrNull { it <= zoomNow + 0.01f } ?: stops.first()
+        zoomBar.removeAllViews()
+        val size = dp(40f).toInt()
+        for (z in stops) {
+            val on = z == active
+            val tv = TextView(this).apply {
+                gravity = Gravity.CENTER
+                textSize = if (on) 14f else 13f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                text = if (on) fmt(zoomNow) + "×" else fmt(z)
+                setTextColor(if (on) 0xFFF2B134.toInt() else 0xFF333333.toInt())
+                if (on) background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0xFF111111.toInt()) }
+                setOnClickListener { setZoom(z) }
+            }
+            val lp = LinearLayout.LayoutParams(size, size).apply { marginStart = dp(3f).toInt(); marginEnd = dp(3f).toInt() }
+            zoomBar.addView(tv, lp)
+        }
+    }
+
+    private fun setZoom(z: Float) {
+        val cam = camera ?: return
+        val v = z.coerceIn(zoomMin, zoomMax)
+        cam.cameraControl.setZoomRatio(v)
+        zoomBig.text = fmt(v) + "×"
+        zoomBig.animate().cancel(); zoomBig.alpha = 0.9f
+        zoomBig.animate().alpha(0f).setStartDelay(500).setDuration(300).start()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupGestures() {
+        val scale = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                setZoom(zoomNow * d.scaleFactor); zoomNow = (zoomNow * d.scaleFactor).coerceIn(zoomMin, zoomMax); return true
+            }
+        })
+        var downTime = 0L
+        previewView.setOnTouchListener { _, ev ->
+            scale.onTouchEvent(ev)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> downTime = SystemClock.uptimeMillis()
+                MotionEvent.ACTION_UP -> if (!scale.isInProgress && ev.pointerCount == 1 && SystemClock.uptimeMillis() - downTime < 300) focusAt(ev.x, ev.y)
+            }
+            true
+        }
+    }
+
+    private fun focusAt(x: Float, y: Float) {
+        val cam = camera ?: return
+        val point = previewView.meteringPointFactory.createPoint(x, y)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+            .setAutoCancelDuration(4, TimeUnit.SECONDS).build()
+        try { cam.cameraControl.startFocusAndMetering(action) } catch (_: Exception) { }
+        focusRing.x = x - focusRing.width / 2f
+        focusRing.y = y - focusRing.height / 2f
+        focusRing.animate().cancel()
+        focusRing.alpha = 1f; focusRing.scaleX = 1.3f; focusRing.scaleY = 1.3f
+        focusRing.animate().scaleX(1f).scaleY(1f).setDuration(200).withEndAction {
+            focusRing.animate().alpha(0f).setStartDelay(800).setDuration(300).start()
+        }.start()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (s.volumeKey && (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
+            if (event?.repeatCount == 0) onShutter()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    // ---------------------------------------------------------------- chụp ảnh
+
+    private fun onShutter() {
+        if (videoMode) { if (recording != null) stopRecording() else startRecording(); return }
+        if (busy || counting) return
+        val sec = s.timer.toIntOrNull() ?: 0
+        if (sec > 0) {
+            counting = true
+            countdown.visibility = View.VISIBLE
+            for (i in 0 until sec) main.postDelayed({ countdown.text = (sec - i).toString() }, i * 1000L)
+            main.postDelayed({ countdown.visibility = View.GONE; counting = false; takePhoto() }, sec * 1000L)
+        } else takePhoto()
+    }
+
+    private fun takePhoto() {
+        val ic = imageCapture ?: return
+        busy = true
+        ic.targetRotation = rotation
+        val data = stampData()
+        val front = lensFacing == CameraSelector.LENS_FACING_FRONT
+        val location = loc.last
+        ic.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureStarted() {
+                if (s.sound) sound.play(MediaActionSound.SHUTTER_CLICK)
+                flashOverlay.alpha = 0.8f
+                flashOverlay.animate().alpha(0f).setDuration(250).start()
+            }
+
+            override fun onCaptureSuccess(image: ImageProxy) {
+                val bytes: ByteArray
+                val rot: Int
+                try {
+                    val buf = image.planes[0].buffer
+                    bytes = ByteArray(buf.remaining()); buf.get(bytes)
+                    rot = image.imageInfo.rotationDegrees
+                } finally { image.close() }
+                lifecycleScope.launch(Dispatchers.Default) {
+                    val result = try { processAndSave(bytes, rot, front, data, location) } catch (e: Throwable) { Log.e("CameraGio", "save", e); null }
+                    withContext(Dispatchers.Main) {
+                        busy = false
+                        if (result == null) toast("Lỗi lưu ảnh")
+                        else { thumb.setImageBitmap(result.second); s.lastUri = result.first.toString(); s.lastMime = "image/jpeg" }
+                    }
+                }
+            }
+
+            override fun onError(e: ImageCaptureException) {
+                busy = false
+                toast("Chụp lỗi: ${e.message}")
+            }
+        })
+    }
+
+    /** Xoay đúng chiều, cắt theo tỉ lệ, đóng dấu giờ, lưu JPEG chất lượng cao vào DCIM/TimeMark. */
+    private fun processAndSave(bytes: ByteArray, rot: Int, front: Boolean, data: StampData, location: Location?): Pair<Uri, Bitmap> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > 60_000_000L) sample *= 2
+        val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: throw IllegalStateException("decode")
+
+        val rw = if (rot % 180 == 0) src.width else src.height
+        val rh = if (rot % 180 == 0) src.height else src.width
+        val q = when (s.ratio) { "1:1" -> 1f; "9:16" -> 16f / 9f; else -> 4f / 3f }
+        val long = max(rw, rh); val short = min(rw, rh)
+        val longC = min(long.toFloat(), short * q).toInt()
+        val shortC = min(short.toFloat(), long / q).toInt()
+        val outW = if (rw >= rh) longC else shortC
+        val outH = if (rw >= rh) shortC else longC
+
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val m = Matrix()
+        m.postRotate(rot.toFloat())
+        val r = RectF(0f, 0f, src.width.toFloat(), src.height.toFloat()); m.mapRect(r)
+        m.postTranslate(-r.left, -r.top)
+        if (front && s.mirror) m.postScale(-1f, 1f, rw / 2f, 0f)
+        m.postTranslate(-(rw - outW) / 2f, -(rh - outH) / 2f)
+        c.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+        src.recycle()
+        if (s.stamp) renderer.draw(c, outW, outH, data)
+
+        val tmp = File(cacheDir, "cap_${System.currentTimeMillis()}.jpg")
+        tmp.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, if (s.hq) 97 else 92, it) }
+        val th = Bitmap.createScaledBitmap(out, 160, max(1, 160 * outH / outW), true)
+        out.recycle()
+
+        try {
+            val ex = ExifInterface(tmp)
+            val now = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date())
+            ex.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, now)
+            ex.setAttribute(ExifInterface.TAG_DATETIME, now)
+            ex.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+            ex.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
+            ex.setAttribute(ExifInterface.TAG_SOFTWARE, "Time Mark")
+            ex.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            if (location != null) ex.setGpsInfo(location)
+            ex.saveAttributes()
+        } catch (e: Exception) { Log.w("CameraGio", "exif", e) }
+
+        val name = "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val cv = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.jpg")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/TimeMark")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv) ?: throw IllegalStateException("insert")
+        contentResolver.openOutputStream(uri)?.use { os -> tmp.inputStream().use { it.copyTo(os) } }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            cv.clear(); cv.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            contentResolver.update(uri, cv, null, null)
+        }
+        tmp.delete()
+        return uri to th
+    }
+
+    // ---------------------------------------------------------------- quay video
+
+    private fun drawVideoStamp(fr: Frame) {
+        val c = fr.overlayCanvas
+        c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        if (!s.stamp) return
+        val w = fr.size.width; val h = fr.size.height
+        val info = camera?.cameraInfo ?: return
+        // Khung hình gốc của cảm biến thường nằm ngang: xoay lớp chữ cho đúng chiều video khi xem
+        val rot = if (w > h) info.getSensorRotationDegrees(videoRotation) else 0
+        val uw = if (rot % 180 == 0) w else h
+        val uh = if (rot % 180 == 0) h else w
+        c.save()
+        val m = Matrix()
+        m.postRotate(-rot.toFloat())
+        val r = RectF(0f, 0f, uw.toFloat(), uh.toFloat()); m.mapRect(r)
+        m.postTranslate(-r.left, -r.top)
+        c.concat(m)
+        renderer.draw(c, uw, uh, stampData())
+        c.restore()
+    }
+
+    private val recTick = object : Runnable {
+        override fun run() {
+            val sec = (SystemClock.elapsedRealtime() - recStart) / 1000
+            recTime.text = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60)
+            main.postDelayed(this, 500)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startRecording() {
+        val vc = videoCapture ?: return
+        videoRotation = rotation
+        vc.targetRotation = rotation
+        val name = "VID_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val cv = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.mp4")
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/TimeMark")
+        }
+        val ob = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI).setContentValues(cv)
+        loc.last?.let { ob.setLocation(it) }
+        var pending = vc.output.prepareRecording(this, ob.build())
+        if (has(Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled()
+        recording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->
+            if (ev is VideoRecordEvent.Finalize) {
+                if (!ev.hasError() || ev.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) {
+                    val uri = ev.outputResults.outputUri
+                    s.lastUri = uri.toString(); s.lastMime = "video/mp4"
+                    loadThumb(uri, true)
+                    toast("Đã lưu video")
+                } else toast("Lỗi quay video (${ev.error})")
+            }
+        }
+        if (s.sound) sound.play(MediaActionSound.START_VIDEO_RECORDING)
+        recStart = SystemClock.elapsedRealtime()
+        shutter.recording = true
+        recBox.visibility = View.VISIBLE
+        setRecordingUi(true)
+        main.post(recTick)
+    }
+
+    private fun stopRecording() {
+        recording?.stop(); recording = null
+        if (s.sound) sound.play(MediaActionSound.STOP_VIDEO_RECORDING)
+        shutter.recording = false
+        recBox.visibility = View.GONE
+        setRecordingUi(false)
+        main.removeCallbacks(recTick)
+        recTime.text = "00:00"
+    }
+
+    private fun setRecordingUi(on: Boolean) {
+        val v = if (on) View.INVISIBLE else View.VISIBLE
+        findViewById<View>(R.id.btnSettings).visibility = v
+        findViewById<View>(R.id.topRight).visibility = v
+        findViewById<View>(R.id.modes).visibility = v
+        findViewById<View>(R.id.btnGallery).visibility = v
+        btnSwitch.visibility = v
+    }
+
+    // ---------------------------------------------------------------- thư viện
+
+    private fun restoreThumb() {
+        val u = s.lastUri
+        if (u.isNotEmpty()) loadThumb(Uri.parse(u), s.lastMime.startsWith("video"))
+    }
+
+    private fun loadThumb(uri: Uri, video: Boolean) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val bmp: Bitmap? = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) contentResolver.loadThumbnail(uri, Size(200, 200), null)
+                else if (video) MediaMetadataRetriever().run { setDataSource(this@MainActivity, uri); val f = getFrameAtTime(0); release(); f }
+                else contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 16 }) }
+            } catch (e: Exception) { null }
+            withContext(Dispatchers.Main) { if (bmp != null) thumb.setImageBitmap(bmp) }
+        }
+    }
+
+    private fun openGallery() {
+        val u = s.lastUri
+        if (u.isNotEmpty()) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(u), s.lastMime.ifEmpty { "image/*" })
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                return
+            } catch (_: Exception) { }
+        }
+        try {
+            startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
+        } catch (_: Exception) { toast("Không tìm thấy app Thư viện ảnh") }
+    }
+}
