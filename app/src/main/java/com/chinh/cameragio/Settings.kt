@@ -1,6 +1,11 @@
 package com.chinh.cameragio
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Một dòng tự thêm ở mục "Tùy chỉnh" (VD "Mã NV: 123"). */
+data class CustomField(val label: String, val value: String, val on: Boolean)
 
 /** Toàn bộ cài đặt camera, lưu trong máy. */
 class Settings(ctx: Context) {
@@ -62,12 +67,45 @@ class Settings(ctx: Context) {
     var lastAddr: String
         get() = str("lastAddr", "")
         set(v) = putStr("lastAddr", v)
+    var lastLat: Float
+        get() = p.getFloat("lastLat", 0f)
+        set(v) = p.edit().putFloat("lastLat", v).apply()
+    var lastLon: Float
+        get() = p.getFloat("lastLon", 0f)
+        set(v) = p.edit().putFloat("lastLon", v).apply()
     var lastUri: String
         get() = str("lastUri", "")
         set(v) = putStr("lastUri", v)
     var lastMime: String
         get() = str("lastMime", "")
         set(v) = putStr("lastMime", v)
+    // ----- Dấu giờ: mẫu, các dòng thêm, màu chữ -----
+    var template: String
+        get() = str("template", "time")
+        set(v) = putStr("template", v)
+    var badge: String
+        get() = str("badge", "Điểm danh")
+        set(v) = putStr("badge", v)
+    var textColor: Int
+        get() = p.getInt("textColor", 0xFFFFFFFF.toInt())
+        set(v) = p.edit().putInt("textColor", v).apply()
+
+    fun fieldText(k: String) = str("f_$k", "")
+    fun setFieldText(k: String, v: String) = putStr("f_$k", v)
+    fun fieldOn(k: String) = bool("on_$k", false)
+    fun setFieldOn(k: String, v: Boolean) = putBool("on_$k", v)
+
+    var customFields: List<CustomField>
+        get() = try {
+            val a = JSONArray(str("custom", "[]"))
+            (0 until a.length()).map { i -> a.getJSONObject(i).let { CustomField(it.optString("l"), it.optString("v"), it.optBoolean("o", true)) } }
+        } catch (_: Exception) { emptyList() }
+        set(list) {
+            val a = JSONArray()
+            for (f in list) a.put(JSONObject().put("l", f.label).put("v", f.value).put("o", f.on))
+            putStr("custom", a.toString())
+        }
+
     fun get(key: String): String = when (key) {
         "photoRes" -> photoRes
         "ratio" -> ratio

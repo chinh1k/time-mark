@@ -15,6 +15,9 @@ import kotlin.math.min
 class StampView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
     var renderer: StampRenderer? = null
     var dataProvider: (() -> StampData)? = null
+    /** Chỉ dùng ở chế độ video: đẩy dòng chữ lên trên thanh công cụ trong suốt cho dễ đọc. */
+    var bottomInset = 0
+        set(x) { if (field != x) { field = x; invalidate() } }
     private val h = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() { invalidate(); h.postDelayed(this, 1000) }
@@ -26,7 +29,7 @@ class StampView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     override fun onDraw(canvas: Canvas) {
         val r = renderer ?: return
         val d = dataProvider?.invoke() ?: return
-        r.draw(canvas, width, height, d)
+        r.draw(canvas, width, height - bottomInset, d)
     }
 }
 
@@ -50,6 +53,9 @@ class ShutterView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         set(v) { field = v; invalidate() }
     var recording = false
         set(v) { field = v; invalidate() }
+    /** Chế độ video: vòng trắng, lõi trong suốt, hợp với thanh công cụ trong suốt. */
+    var light = false
+        set(v) { field = v; ring.color = if (v) Color.WHITE else 0xFF111111.toInt(); invalidate() }
     private val d = resources.displayMetrics.density
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0xFF111111.toInt(); strokeWidth = 7 * d }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -65,7 +71,7 @@ class ShutterView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f; val cy = height / 2f
         val r = min(width, height) / 2f - ring.strokeWidth / 2
-        canvas.drawCircle(cx, cy, r, fill)
+        if (!light) canvas.drawCircle(cx, cy, r, fill)
         canvas.drawCircle(cx, cy, r, ring)
         if (videoMode) {
             if (recording) {

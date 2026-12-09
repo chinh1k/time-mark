@@ -44,7 +44,7 @@ class SettingsDialog(
         val r = mutableListOf<Row>(
             Row.Group("Ảnh"),
             Row.Seg("photoRes", "Độ phân giải ảnh", listOf("max" to "Cao nhất", "12" to "12MP", "8" to "8MP")),
-            Row.Seg("ratio", "Tỉ lệ khung ảnh", listOf("3:4" to "3:4", "9:16" to "9:16", "1:1" to "1:1")),
+            Row.Seg("ratio", "Tỉ lệ khung ảnh", listOf("3:4" to "3:4", "9:16" to "9:16", "1:1" to "1:1", "full" to "Full")),
         )
         if (modes.size > 1) r += Row.Seg("captureMode", "Chế độ chụp", modes)
         r += listOf(

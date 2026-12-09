@@ -72,6 +72,11 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +98,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var loc: LocationHelper
 
     private lateinit var viewArea: FrameLayout
+    private lateinit var stage: FrameLayout
+    private lateinit var bottomPanel: LinearLayout
+    private lateinit var galleryLabel: TextView
     private lateinit var frame: FrameLayout
     private lateinit var previewView: PreviewView
     private lateinit var stampView: StampView
@@ -124,11 +132,22 @@ class MainActivity : AppCompatActivity() {
     private var recStart = 0L
     private var videoRotation = Surface.ROTATION_0
     private var effectOnPreview = false
+    private var panelOverlay = false      // thanh dưới đang phủ (trong suốt) lên khung ảnh
+    private var fullQ = 2f                // tỉ lệ cao/rộng của tỉ lệ "Full" (theo màn hình)
+    // Lớp chữ video vẽ sẵn thành ảnh, chỉ vẽ lại khi đổi phút / đổi địa chỉ → không nháy
+    @Volatile private var videoStampCache: Bitmap? = null
+    @Volatile private var videoStampKey = ""
 
     private var lensFacing = CameraSelector.LENS_FACING_BACK
     private var videoMode = false
     private var rotation = Surface.ROTATION_0
     private var gpsAddr = ""
+    // Các dòng thêm / mẫu / màu của dấu giờ, đọc sẵn một lần (video gọi mỗi khung hình)
+    private var stampExtras: List<String> = emptyList()
+    private var stampArt = ""
+    private var stampTemplate = "time"
+    private var stampBadge = "Điểm danh"
+    private var stampColor = Color.WHITE
     private var busy = false
     private var counting = false
     private var supportedModes = listOf<String>()
@@ -155,17 +174,29 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         s = Settings(this)
         renderer = StampRenderer(this)
-        gpsAddr = s.lastAddr
-        loc = LocationHelper(this) { a -> gpsAddr = a; s.lastAddr = a; stampView.invalidate() }
+
+        // Android 15 bắt app vẽ tràn dưới thanh thông báo: chừa chỗ cho thanh thông báo và thanh điều hướng
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val root = findViewById<View>(R.id.root)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val b = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(b.left, b.top, b.right, 0)
+            findViewById<View>(R.id.bottomPanel).let { p -> p.setPadding(p.paddingLeft, p.paddingTop, p.paddingRight, dp(10f).toInt() + b.bottom) }
+            insets
+        }
+
+        loc = LocationHelper(this, s) { a -> gpsAddr = a; stampView.invalidate() }
 
         bindViews()
         stampView.renderer = renderer
         stampView.dataProvider = { stampData() }
+        refreshStamp()
         sound.load(MediaActionSound.SHUTTER_CLICK)
         sound.load(MediaActionSound.START_VIDEO_RECORDING)
         sound.load(MediaActionSound.STOP_VIDEO_RECORDING)
 
         viewArea.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutFrame() }
+        bottomPanel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layoutFrame() }
         setupGestures()
         applyUi()
         restoreThumb()
@@ -224,6 +255,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindViews() {
         viewArea = findViewById(R.id.viewArea)
+        stage = findViewById(R.id.stage)
+        bottomPanel = findViewById(R.id.bottomPanel)
+        galleryLabel = findViewById(R.id.galleryLabel)
         frame = findViewById(R.id.frame)
         previewView = findViewById(R.id.previewView)
         stampView = findViewById(R.id.stamp)
@@ -269,7 +303,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.btnRatio).setOnClickListener {
             if (videoMode || recording != null) return@setOnClickListener
-            val order = listOf("3:4", "9:16", "1:1")
+            val order = listOf("3:4", "9:16", "1:1", "full")
             s.ratio = order[(order.indexOf(s.ratio) + 1) % order.size]
             applyUi(); bindCamera()
         }
@@ -278,6 +312,8 @@ class MainActivity : AppCompatActivity() {
             SettingsDialog(this, s, supportedModes) { key -> onSettingChanged(key) }.show()
         }
         findViewById<View>(R.id.btnLoc).setOnClickListener { editAddress() }
+        findViewById<View>(R.id.btnEdit).setOnClickListener { openQuickEdit() }
+        findViewById<View>(R.id.btnTemplate).setOnClickListener { if (recording == null) openTemplates() }
         findViewById<View>(R.id.btnGallery).setOnClickListener { openGallery() }
         modeVideo.setOnClickListener { setMode(true) }
         modePhoto.setOnClickListener { setMode(false) }
@@ -286,6 +322,7 @@ class MainActivity : AppCompatActivity() {
     private fun onSettingChanged(key: String) {
         when (key) {
             "photoRes", "ratio", "captureMode", "hq", "vidRes", "fps", "stab" -> bindCamera()
+            "stamp" -> if (videoMode) bindCamera()
             "flash" -> applyFlash()
         }
         applyUi()
@@ -303,36 +340,101 @@ class MainActivity : AppCompatActivity() {
             "auto" -> R.drawable.ic_flash_auto; "on" -> R.drawable.ic_flash_on
             "torch" -> R.drawable.ic_torch; else -> R.drawable.ic_flash_off
         })
-        txtRatio.text = if (videoMode) "9:16" else s.ratio
+        txtRatio.text = if (videoMode) "9:16" else if (s.ratio == "full") "Full" else s.ratio
         if (s.timer == "0") { icTimer.visibility = View.VISIBLE; txtTimer.visibility = View.GONE }
         else { icTimer.visibility = View.GONE; txtTimer.visibility = View.VISIBLE; txtTimer.text = "${s.timer}s" }
         grid.visibility = if (s.grid) View.VISIBLE else View.GONE
         stampView.visibility = if (s.stamp && !(videoMode && effectOnPreview)) View.VISIBLE else View.INVISIBLE
         shutter.videoMode = videoMode
-        modeVideo.setTextColor(if (videoMode) 0xFF111111.toInt() else 0xFFAAAAAA.toInt())
-        modePhoto.setTextColor(if (!videoMode) 0xFF111111.toInt() else 0xFFAAAAAA.toInt())
+        styleBottom()
         stampView.invalidate()
         layoutFrame()
     }
 
-    /** Khung ngắm đúng tỉ lệ ảnh sẽ lưu (3:4, 9:16, 1:1), đặt sát mép trên. */
+    /** Ảnh: thanh dưới nền trắng. Video: thanh dưới trong suốt, chữ trắng, phủ lên khung quay như app mẫu. */
+    private fun styleBottom() {
+        val v = videoMode || panelOverlay
+        val ink = if (v) Color.WHITE else 0xFF111111.toInt()
+        val dim = if (v) 0xB3FFFFFF.toInt() else 0xFFAAAAAA.toInt()
+        bottomPanel.setBackgroundColor(if (v) Color.TRANSPARENT else Color.WHITE)
+        stage.setBackgroundColor(if (v) Color.BLACK else Color.WHITE)
+        modeVideo.setTextColor(if (v) ink else dim)
+        modePhoto.setTextColor(if (!v) ink else dim)
+        for (t in listOf(modeVideo, modePhoto, galleryLabel)) {
+            if (v) t.setShadowLayer(6f, 0f, 1f, 0x99000000.toInt()) else t.setShadowLayer(0f, 0f, 0f, 0)
+        }
+        galleryLabel.setTextColor(if (v) Color.WHITE else 0xFF444444.toInt())
+        btnSwitch.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (v) 0x59000000 else 0xFFF1F1F1.toInt()) }
+        btnSwitch.imageTintList = ColorStateList.valueOf(ink)
+        zoomBar.background = GradientDrawable().apply { cornerRadius = dp(30f); setColor(if (v) 0x59000000 else 0xFFF1F1F1.toInt()) }
+        thumb.background = GradientDrawable().apply { cornerRadius = dp(10f); setColor(0xFFEEEEEE.toInt()); setStroke(dp(2f).toInt(), ink) }
+        shutter.light = v
+        shutter.videoMode = videoMode
+        buildZoomBar()
+    }
+
+    /** Khung ngắm đúng tỉ lệ sẽ lưu (3:4, 9:16, 1:1), đặt sát mép trên.
+     *  Ảnh: nằm gọn phía trên thanh dưới. Video: kéo hết chiều cao, thanh dưới phủ lên. */
     private fun layoutFrame() {
-        val aw = viewArea.width; val ah = viewArea.height
-        if (aw == 0 || ah == 0) return
-        val q = if (videoMode) 16f / 9f else when (s.ratio) { "9:16" -> 16f / 9f; "1:1" -> 1f; else -> 4f / 3f }
-        var w = aw; var h = (aw * q).toInt()
-        if (h > ah) { h = ah; w = (ah / q).toInt() }
+        val aw = viewArea.width
+        val full = viewArea.height
+        if (aw == 0 || full <= 0) return
+        val free = full - bottomPanel.height
+        fullQ = full.toFloat() / aw
+        // Ảnh: khung luôn rộng hết 2 bên màn hình. Video và tỉ lệ Full: kéo hết chiều cao.
+        val q = when {
+            videoMode -> fullQ
+            else -> when (s.ratio) { "9:16" -> 16f / 9f; "1:1" -> 1f; "full" -> fullQ; else -> 4f / 3f }
+        }
+        val w = aw
+        val h = min(full, (aw * q).toInt())
         val lp = frame.layoutParams as FrameLayout.LayoutParams
         if (lp.width != w || lp.height != h) {
             lp.width = w; lp.height = h
             lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             frame.layoutParams = lp
         }
+        // Khung cao chạm xuống thanh công cụ → thanh công cụ trong suốt, phủ lên ảnh (như app mẫu)
+        val ov = videoMode || h > free + 2
+        if (ov != panelOverlay) { panelOverlay = ov; styleBottom() }
+        stampView.bottomInset = 0
+        val overlap = max(0, h - free)
+        val mb = overlap + dp(10f).toInt()
+        for ((id, extra) in listOf(R.id.btnLoc to 0, R.id.btnEdit to dp(52f).toInt(), R.id.btnTemplate to dp(104f).toInt())) {
+            val b = findViewById<View>(id)
+            val lp2 = b.layoutParams as FrameLayout.LayoutParams
+            if (lp2.bottomMargin != mb + extra) { lp2.bottomMargin = mb + extra; b.layoutParams = lp2 }
+        }
     }
 
     private fun stampData(): StampData {
         val addr = if (!s.showAddr) "" else s.manualAddr.trim().ifEmpty { gpsAddr.ifEmpty { "Đang lấy vị trí…" } }
-        return StampData.now(addr)
+        return StampData.now(addr).copy(extras = stampExtras, art = stampArt, template = stampTemplate, badge = stampBadge, color = stampColor)
+    }
+
+    /** Đọc lại cài đặt dấu giờ sau khi sửa ở Sửa Nhanh / Mẫu. */
+    private fun refreshStamp() {
+        val ex = mutableListOf<String>()
+        fun f(k: String, label: String) { val v = s.fieldText(k); if (s.fieldOn(k) && v.isNotBlank()) ex += "$label: $v" }
+        f("company", "Công ty")
+        f("name", "Họ tên")
+        for (c in s.customFields) if (c.on && (c.value.isNotBlank() || c.label.isNotBlank())) ex += if (c.label.isBlank()) c.value else if (c.value.isBlank()) c.label else "${c.label}: ${c.value}"
+        f("note", "Ghi chú")
+        stampExtras = ex
+        stampArt = if (s.fieldOn("art")) s.fieldText("art") else ""
+        stampTemplate = s.template
+        stampBadge = s.badge.ifBlank { "Điểm danh" }
+        stampColor = s.textColor
+        applyUi()
+    }
+
+    private fun openQuickEdit() {
+        if (recording != null) return
+        QuickEditSheet(this, s, { refreshStamp() }, { openTemplates() }).show()
+    }
+
+    private fun openTemplates() {
+        TemplateSheet(this, s, renderer, { stampData() }, { refreshStamp(); if (videoMode) bindCamera() }).show()
     }
 
     private fun editAddress() {
@@ -400,7 +502,7 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (_: Exception) { }
 
-        val wide = videoMode || s.ratio == "9:16"
+        val wide = videoMode || s.ratio == "9:16" || s.ratio == "full"
         val ratio = if (wide) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
         val ratioStrategy = AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
 
@@ -522,7 +624,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = if (on) 14f else 13f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 text = if (on) fmt(zoomNow) + "×" else fmt(z)
-                setTextColor(if (on) 0xFFF2B134.toInt() else 0xFF333333.toInt())
+                setTextColor(if (on) 0xFFF2B134.toInt() else if (videoMode) Color.WHITE else 0xFF333333.toInt())
                 if (on) background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0xFF111111.toInt()) }
                 setOnClickListener { setZoom(z) }
             }
@@ -645,7 +747,7 @@ class MainActivity : AppCompatActivity() {
 
         val rw = if (rot % 180 == 0) src.width else src.height
         val rh = if (rot % 180 == 0) src.height else src.width
-        val q = when (s.ratio) { "1:1" -> 1f; "9:16" -> 16f / 9f; else -> 4f / 3f }
+        val q = when (s.ratio) { "1:1" -> 1f; "9:16" -> 16f / 9f; "full" -> fullQ; else -> 4f / 3f }
         val long = max(rw, rh); val short = min(rw, rh)
         val longC = min(long.toFloat(), short * q).toInt()
         val shortC = min(short.toFloat(), long / q).toInt()
@@ -714,13 +816,25 @@ class MainActivity : AppCompatActivity() {
         val rot = if (w > h) info.getSensorRotationDegrees(videoRotation) else 0
         val uw = if (rot % 180 == 0) w else h
         val uh = if (rot % 180 == 0) h else w
+
+        // Chỉ vẽ lại chữ khi nội dung đổi (sang phút mới, đổi địa chỉ); mỗi khung hình chỉ dán ảnh có sẵn
+        val d = stampData()
+        val key = "$d|$uw|$uh"
+        var bmp = videoStampCache
+        if (bmp == null || key != videoStampKey) {
+            val nb = if (bmp != null && bmp.width == uw && bmp.height == uh) bmp.also { it.eraseColor(Color.TRANSPARENT) }
+                     else Bitmap.createBitmap(uw, uh, Bitmap.Config.ARGB_8888)
+            renderer.draw(Canvas(nb), uw, uh, d)
+            bmp = nb; videoStampCache = nb; videoStampKey = key
+        }
+
         c.save()
         val m = Matrix()
         m.postRotate(-rot.toFloat())
         val r = RectF(0f, 0f, uw.toFloat(), uh.toFloat()); m.mapRect(r)
         m.postTranslate(-r.left, -r.top)
         c.concat(m)
-        renderer.draw(c, uw, uh, stampData())
+        c.drawBitmap(bmp!!, 0f, 0f, null)
         c.restore()
     }
 

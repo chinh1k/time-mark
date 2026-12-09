@@ -8,8 +8,10 @@
 
     <!-- Thanh trên: cài đặt bên trái, hẹn giờ / tỉ lệ / flash bên phải -->
     <FrameLayout
+        android:id="@+id/topBar"
         android:layout_width="match_parent"
         android:layout_height="60dp"
+        android:background="#FFFFFF"
         android:paddingStart="8dp"
         android:paddingEnd="8dp">
 
@@ -117,12 +119,17 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Khung ngắm -->
+    <!-- Sân khấu: khung ngắm ở dưới, thanh công cụ phủ lên trên (trong suốt khi quay video) -->
     <FrameLayout
-        android:id="@+id/viewArea"
+        android:id="@+id/stage"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
+
+    <FrameLayout
+        android:id="@+id/viewArea"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
 
         <FrameLayout
             android:id="@+id/frame"
@@ -179,6 +186,34 @@
                 android:visibility="gone" />
 
             <ImageButton
+                android:id="@+id/btnTemplate"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:layout_gravity="bottom|end"
+                android:layout_marginEnd="4dp"
+                android:layout_marginBottom="114dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Mẫu"
+                android:elevation="2dp"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_template" />
+
+            <ImageButton
+                android:id="@+id/btnEdit"
+                android:layout_width="52dp"
+                android:layout_height="52dp"
+                android:layout_gravity="bottom|end"
+                android:layout_marginEnd="4dp"
+                android:layout_marginBottom="62dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Sửa nhanh"
+                android:elevation="2dp"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_edit" />
+
+            <ImageButton
                 android:id="@+id/btnLoc"
                 android:layout_width="52dp"
                 android:layout_height="52dp"
@@ -203,8 +238,11 @@
 
     <!-- Thanh dưới -->
     <LinearLayout
+        android:id="@+id/bottomPanel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#FFFFFF"
         android:orientation="vertical"
         android:paddingTop="10dp"
         android:paddingBottom="10dp">
@@ -245,6 +283,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
+                    android:id="@+id/galleryLabel"
                     android:text="Thư viện"
                     android:textColor="#444444"
                     android:textSize="14sp"
@@ -300,4 +339,5 @@
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
+    </FrameLayout>
 </LinearLayout>
