@@ -164,7 +164,9 @@ class MainActivity : AppCompatActivity() {
 
     private var zoomMin = 1f
     private var zoomMax = 1f
-    private var zoomNow = 1f
+    private var zoomNow = 1f            // mức zoom người dùng thấy (= zoom phần cứng × zoom số)
+    private var digitalExt = 1f         // zoom số (cắt ảnh) khi vượt mức tối đa camera cho phép
+    private var digitalHintShown = false
 
     private val main = Handler(Looper.getMainLooper())
     private val overlayThread = HandlerThread("stamp-overlay").apply { start() }
@@ -197,7 +199,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        loc = LocationHelper(this, s) { a -> gpsAddr = a; stampView.invalidate() }
+        loc = LocationHelper(this, s) { a -> onNewAddress(a) }
 
         bindViews()
         stampView.renderer = renderer
@@ -427,8 +429,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---- Khóa địa chỉ khi đang quay video ----
+    private var recAddr: String? = null          // địa chỉ cố định trong lúc quay
+    private var recAnchor: Location? = null      // vị trí lúc bấm quay
+    private val REC_MOVE_LIMIT = 300f             // đi xa hơn 300 m mới đổi địa chỉ
+
+    private fun onNewAddress(a: String) {
+        gpsAddr = a
+        if (recording != null) {
+            val anchor = recAnchor; val cur = loc.last
+            if (anchor == null && cur != null) recAnchor = cur
+            // Đang quay: chỉ đổi địa chỉ khi đã đi xa khỏi chỗ bắt đầu quay
+            if (recAddr.isNullOrEmpty() || (anchor != null && cur != null && anchor.distanceTo(cur) > REC_MOVE_LIMIT)) {
+                recAddr = a; recAnchor = cur
+            }
+        }
+        stampView.invalidate()
+    }
+
     private fun stampData(): StampData {
-        val addr = if (!s.showAddr) "" else s.manualAddr.trim().ifEmpty { gpsAddr.ifEmpty { "Đang lấy vị trí…" } }
+        val live = s.manualAddr.trim().ifEmpty { gpsAddr.ifEmpty { "Đang lấy vị trí…" } }
+        val addr = if (!s.showAddr) "" else if (recording != null && !recAddr.isNullOrEmpty() && s.manualAddr.isBlank()) recAddr!! else live
         return StampData.now(addr).copy(extras = stampExtras, art = stampArt, template = stampTemplate, badge = stampBadge, color = stampColor, note = stampNote, timeFont = stampFont)
     }
 
@@ -514,6 +535,7 @@ class MainActivity : AppCompatActivity() {
         cp.unbindAll()
         overlayEffect?.close(); overlayEffect = null
         camera = null; imageCapture = null; videoCapture = null; effectOnPreview = false
+        digitalExt = 1f; previewView.scaleX = 1f; previewView.scaleY = 1f
 
         var selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         try {
@@ -682,7 +704,7 @@ class MainActivity : AppCompatActivity() {
         val cam = camera ?: return
         cam.cameraInfo.zoomState.removeObservers(this)
         cam.cameraInfo.zoomState.observe(this) { z ->
-            zoomMin = z.minZoomRatio; zoomMax = z.maxZoomRatio; zoomNow = z.zoomRatio
+            zoomMin = z.minZoomRatio; zoomMax = z.maxZoomRatio; zoomNow = z.zoomRatio * digitalExt
             buildZoomBar()
         }
     }
@@ -697,8 +719,10 @@ class MainActivity : AppCompatActivity() {
         val stops = mutableListOf<Float>()
         if (zoomMin < 0.95f) stops += zoomMin
         stops += 1f
-        val maxZ = zoomMax   // vẫn hiện 5×/10× khi quay; bấm vào sẽ báo nếu bị giới hạn
+        // Nút zoom theo khả năng thật của máy; ảnh được thêm zoom số tới ~3 lần mức tối đa của camera
+        val maxZ = if (videoMode) zoomMax else photoMax()
         for (z in listOf(2f, 5f, 10f)) if (z <= maxZ + 0.01f) stops += z
+        if (maxZ >= 29.99f) stops += 30f else if (maxZ >= 19.99f) stops += 20f   // tối đa 6 nút cho vừa thanh
         if (stops.size < 2) { zoomBar.visibility = View.INVISIBLE; return }
         zoomBar.visibility = View.VISIBLE
         val active = stops.lastOrNull { it <= zoomNow + 0.01f } ?: stops.first()
@@ -733,31 +757,45 @@ class MainActivity : AppCompatActivity() {
     private fun capReason(): String = listOfNotNull(if (s.fps == "60") "60fps" else null, if (s.vidRes == "uhd") "4K" else null).joinToString(" ")
     private var lastCapToast = 0L
 
+    /** Mức zoom tối đa khi chụp ảnh: zoom phần cứng tối đa, thêm zoom số tới 3 lần (tối đa 60×). */
+    private fun photoMax(): Float = max(zoomMax, min(zoomMax * 3f, 60f))
+
     private fun setZoom(z: Float, fromButton: Boolean = false) {
         val cam = camera ?: return
-        val cap = if (videoMode) min(zoomMax, videoCap()) else zoomMax
+        val cap = if (videoMode) min(zoomMax, videoCap()) else photoMax()
         if (videoMode && z > cap + 0.01f) {
             val now = SystemClock.elapsedRealtime()
             if (fromButton || now - lastCapToast > 2500) {
                 lastCapToast = now
                 val why = capReason()
-                toast(if (why.isNotEmpty()) "Không thể quay video $why ở ${fmt(z)}× – tối đa ${fmt(cap)}×. Chọn 1080p 30fps trong Cài đặt để zoom xa hơn."
-                      else "Máy không quay được ở ${fmt(z)}× – tối đa ${fmt(cap)}×")
+                toast(if (why.isNotEmpty() && cap < zoomMax) "Không thể quay video $why ở ${fmt(z)}× – tối đa ${fmt(cap)}×. Chọn 1080p 30fps trong Cài đặt để zoom xa hơn."
+                      else "Quay video tối đa ${fmt(cap)}× (mức camera cho phép app ngoài dùng)")
             }
-            if (fromButton) return          // bấm nút 5×/10×: không đổi zoom
+            if (fromButton) return          // bấm nút vượt giới hạn: không đổi zoom
         }
         val v = z.coerceIn(zoomMin, cap)
-        cam.cameraControl.setZoomRatio(v)
+        // Phần cứng zoom tới mức tối đa; phần vượt quá làm bằng zoom số (phóng khung ngắm + cắt ảnh khi chụp)
+        val hw = min(v, zoomMax)
+        digitalExt = if (videoMode) 1f else max(1f, v / hw)
+        cam.cameraControl.setZoomRatio(hw)
+        previewView.scaleX = digitalExt; previewView.scaleY = digitalExt
+        zoomNow = v
+        if (digitalExt > 1.01f && !digitalHintShown) {
+            digitalHintShown = true
+            toast("Trên ${fmt(zoomMax)}× là zoom số (cắt ảnh), ảnh sẽ kém nét hơn")
+        }
+        buildZoomBar()
         zoomBig.text = fmt(v) + "×"
         zoomBig.animate().cancel(); zoomBig.alpha = 0.9f
         zoomBig.animate().alpha(0f).setStartDelay(500).setDuration(300).start()
     }
 
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupGestures() {
         val scale = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
-                setZoom(zoomNow * d.scaleFactor); zoomNow = (zoomNow * d.scaleFactor).coerceIn(zoomMin, if (videoMode) min(zoomMax, videoCap()) else zoomMax); return true
+                setZoom(zoomNow * d.scaleFactor); return true
             }
         })
         var downTime = 0L
@@ -814,6 +852,7 @@ class MainActivity : AppCompatActivity() {
         ic.targetRotation = rotation
         val data = stampData()
         val front = lensFacing == CameraSelector.LENS_FACING_FRONT
+        val ext = digitalExt
         val location = loc.last
         ic.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureStarted() {
@@ -831,7 +870,7 @@ class MainActivity : AppCompatActivity() {
                     rot = image.imageInfo.rotationDegrees
                 } finally { image.close() }
                 lifecycleScope.launch(Dispatchers.Default) {
-                    val result = try { processAndSave(bytes, rot, front, data, location) } catch (e: Throwable) { Log.e("CameraGio", "save", e); null }
+                    val result = try { processAndSave(bytes, rot, front, data, location, ext) } catch (e: Throwable) { Log.e("CameraGio", "save", e); null }
                     withContext(Dispatchers.Main) {
                         busy = false
                         if (result == null) toast("Lỗi lưu ảnh")
@@ -848,7 +887,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Xoay đúng chiều, cắt theo tỉ lệ, đóng dấu giờ, lưu JPEG chất lượng cao vào DCIM/TimeMark. */
-    private fun processAndSave(bytes: ByteArray, rot: Int, front: Boolean, data: StampData, location: Location?): Pair<Uri, Bitmap> {
+    private fun processAndSave(bytes: ByteArray, rot: Int, front: Boolean, data: StampData, location: Location?, ext: Float = 1f): Pair<Uri, Bitmap> {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         var sample = 1
@@ -859,11 +898,13 @@ class MainActivity : AppCompatActivity() {
         val rw = if (rot % 180 == 0) src.width else src.height
         val rh = if (rot % 180 == 0) src.height else src.width
         val q = when (s.ratio) { "1:1" -> 1f; "9:16" -> 16f / 9f; "full" -> fullQ; else -> 4f / 3f }
-        val long = max(rw, rh); val short = min(rw, rh)
+        // Zoom số: chỉ giữ phần giữa ảnh (1/ext mỗi chiều)
+        val ew = (rw / ext).toInt(); val eh = (rh / ext).toInt()
+        val long = max(ew, eh); val short = min(ew, eh)
         val longC = min(long.toFloat(), short * q).toInt()
         val shortC = min(short.toFloat(), long / q).toInt()
-        val outW = if (rw >= rh) longC else shortC
-        val outH = if (rw >= rh) shortC else longC
+        val outW = if (ew >= eh) longC else shortC
+        val outH = if (ew >= eh) shortC else longC
 
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
@@ -962,6 +1003,7 @@ class MainActivity : AppCompatActivity() {
     private fun startRecording() {
         val vc = videoCapture ?: return
         videoRotation = rotation
+        recAddr = gpsAddr.ifEmpty { null }; recAnchor = loc.last   // khóa địa chỉ từ lúc bấm quay
         vc.targetRotation = rotation
         val name = "VID_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val cv = ContentValues().apply {
@@ -992,6 +1034,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopRecording() {
+        recAddr = null; recAnchor = null
         recording?.stop(); recording = null
         if (s.sound) sound.play(MediaActionSound.STOP_VIDEO_RECORDING)
         shutter.recording = false

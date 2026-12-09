@@ -105,9 +105,16 @@ class LocationHelper(
         val cur = last
         // Bỏ qua vị trí cũ hơn / kém chính xác hơn nhiều so với vị trí đang có
         if (cur != null && l.time < cur.time - 60_000 && l.accuracy > cur.accuracy) return
+        // Vị trí kém chính xác (sai số > 60 m, thường gặp trong nhà) không làm đổi vị trí đang dùng
+        if (cur != null && l.hasAccuracy() && l.accuracy > 60f && cur.hasAccuracy() && cur.accuracy < l.accuracy) return
         last = l
         val prev = lastGeocoded
-        if (prev != null && prev.distanceTo(l) < 20f) return
+        // Chỉ tìm lại địa chỉ khi đã đi khỏi chỗ cũ rõ ràng (> 40 m và vượt quá sai số GPS) → địa chỉ không nhảy qua lại
+        if (prev != null) {
+            val moved = prev.distanceTo(l)
+            val noise = if (l.hasAccuracy()) l.accuracy else 30f
+            if (moved < 40f || moved < noise) return
+        }
         lastGeocoded = l
         geocode(l)
     }
