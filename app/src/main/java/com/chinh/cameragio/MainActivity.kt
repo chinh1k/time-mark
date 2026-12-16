@@ -237,8 +237,35 @@ class MainActivity : AppCompatActivity() {
                     imageCapture?.targetRotation = r
                     if (recording == null) videoCapture?.targetRotation = r
                 }
+                // Hướng chữ + icon: chỉ đổi khi đã nghiêng rõ (cách ranh giới ≥ 10°) để không giật qua lại
+                val cand = ((o + 45) / 90 % 4) * 90
+                val dist = minOf(Math.abs(o - cand), 360 - Math.abs(o - cand))
+                // Máy xoay theo chiều kim đồng hồ bao nhiêu độ thì chữ phải xoay ngược lại bấy nhiêu để đứng thẳng
+                val target = (360 - cand) % 360
+                if (dist <= 35) { pendingUiDeg = target; if (target != uiDeg) setUiOrientation(target) }
             }
         }
+    }
+
+    private var uiDeg = 0
+    private var pendingUiDeg = 0   // hướng máy hiện tại (kể cả khi đang quay)
+
+    /** Xoay khối chữ và các nút theo hướng cầm máy. Khi đang quay video giữ nguyên hướng lúc bắt đầu quay. */
+    private fun setUiOrientation(deg: Int) {
+        if (recording != null) return
+        uiDeg = deg
+        stampView.setOrientationDeg(deg)
+        val views = mutableListOf<View>(btnFlash, btnSwitch, thumb, findViewById(R.id.btnSettings), findViewById(R.id.btnTimer),
+            findViewById(R.id.btnRatio), findViewById(R.id.btnLoc), findViewById(R.id.btnEdit), findViewById(R.id.btnTemplate), zoomBig, countdown)
+        for (i in 0 until zoomBar.childCount) views += zoomBar.getChildAt(i)
+        for (v in views) rotateView(v, deg)
+    }
+
+    private fun rotateView(v: View, deg: Int) {
+        val cur = v.rotation
+        val delta = ((deg - cur) % 360f + 540f) % 360f - 180f
+        v.animate().cancel()
+        v.animate().rotation(cur + delta).setDuration(260).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
 
     override fun onResume() {
@@ -741,6 +768,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { setZoom(z, fromButton = true) }
             }
             val lp = LinearLayout.LayoutParams(size, size).apply { marginStart = dp(3f).toInt(); marginEnd = dp(3f).toInt() }
+            tv.rotation = uiDeg.toFloat()
             zoomBar.addView(tv, lp)
         }
     }
@@ -1042,6 +1070,7 @@ class MainActivity : AppCompatActivity() {
         setRecordingUi(false)
         main.removeCallbacks(recTick)
         recTime.text = "00:00"
+        if (pendingUiDeg != uiDeg) setUiOrientation(pendingUiDeg)   // quay xong: chữ xoay về đúng hướng đang cầm
     }
 
     private fun setRecordingUi(on: Boolean) {

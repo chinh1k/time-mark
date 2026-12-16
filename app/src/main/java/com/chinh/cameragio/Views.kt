@@ -26,10 +26,46 @@ class StampView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     override fun onAttachedToWindow() { super.onAttachedToWindow(); h.post(tick) }
     override fun onDetachedFromWindow() { h.removeCallbacks(tick); super.onDetachedFromWindow() }
 
+    // ---- Xoay theo hướng cầm máy ----
+    private var angle = 0f            // góc đang vẽ (độ, chiều kim đồng hồ)
+    private var anim: android.animation.ValueAnimator? = null
+
+    /** Đặt hướng chữ: 0 = dọc, 90 = xoay ngang (đỉnh máy sang phải), 180 = ngược, 270 = ngang (đỉnh máy sang trái). */
+    fun setOrientationDeg(target: Int, animate: Boolean = true) {
+        val cur = angle
+        var delta = ((target - cur) % 360f + 540f) % 360f - 180f   // quay đường ngắn nhất
+        if (kotlin.math.abs(delta) < 0.5f) return
+        anim?.cancel()
+        if (!animate) { angle = (cur + delta + 360f) % 360f; invalidate(); return }
+        anim = android.animation.ValueAnimator.ofFloat(cur, cur + delta).apply {
+            duration = 260
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { angle = it.animatedValue as Float; invalidate() }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) { angle = ((angle % 360f) + 360f) % 360f }
+            })
+            start()
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         val r = renderer ?: return
         val d = dataProvider?.invoke() ?: return
-        r.draw(canvas, width, height - bottomInset, d)
+        val w = width.toFloat(); val hh = height.toFloat()
+        if (w <= 0f || hh <= 0f) return
+        val a = ((angle % 360f) + 360f) % 360f
+        if (a < 0.5f || a > 359.5f) { r.draw(canvas, width, height - bottomInset, d); return }
+        // Khung ảo xoay quanh tâm: dọc ↔ ngang, chuyển dần trong lúc xoay
+        val rad = Math.toRadians(a.toDouble())
+        val s2 = (Math.sin(rad) * Math.sin(rad)).toFloat()
+        val vw = w * (1 - s2) + hh * s2
+        val vh = hh * (1 - s2) + w * s2
+        canvas.save()
+        canvas.translate(w / 2f, hh / 2f)
+        canvas.rotate(a)
+        canvas.translate(-vw / 2f, -vh / 2f)
+        r.draw(canvas, vw.toInt(), vh.toInt(), d, kotlin.math.min(w, hh))
+        canvas.restore()
     }
 }
 
