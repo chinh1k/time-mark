@@ -26,6 +26,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
+import android.util.Rational
 import android.util.Size
 import android.view.Gravity
 import android.view.KeyEvent
@@ -55,6 +56,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -364,13 +366,17 @@ class MainActivity : AppCompatActivity() {
             s.timer = order[(order.indexOf(s.timer) + 1) % order.size]
             applyUi()
         }
-        // Tỉ lệ: menu xổ xuống (video luôn 9:16)
+        // Tỉ lệ: menu xổ xuống. Ảnh và video có đủ 4 tỉ lệ, nhớ riêng (ảnh mặc định 3:4, video mặc định 9:16)
         findViewById<View>(R.id.btnRatio).setOnClickListener { v ->
             if (recording != null) return@setOnClickListener
-            if (videoMode) { DropMenu.show(v, listOf(MenuOpt("9:16", "9:16 (video)", R.drawable.ic_ratio_916)), "9:16") { }; return@setOnClickListener }
             val opts = listOf(MenuOpt("3:4", "3:4", R.drawable.ic_ratio_34), MenuOpt("9:16", "9:16", R.drawable.ic_ratio_916),
                 MenuOpt("1:1", "1:1", R.drawable.ic_ratio_11), MenuOpt("full", "Full màn hình", R.drawable.ic_ratio_full))
-            DropMenu.show(v, opts, s.ratio) { id -> if (id != s.ratio) { s.ratio = id; applyUi(); bindCamera() } }
+            DropMenu.show(v, opts, curRatio()) { id ->
+                if (id != curRatio()) {
+                    if (videoMode) s.vRatio = id else s.ratio = id
+                    applyUi(); bindCamera()
+                }
+            }
         }
         findViewById<View>(R.id.btnSettings).setOnClickListener {
             if (recording != null) return@setOnClickListener
@@ -385,7 +391,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onSettingsSaved(keys: Set<String>) {
-        val rebind = setOf("photoRes", "ratio", "captureMode", "hq", "vidRes", "fps", "stab")
+        val rebind = setOf("photoRes", "ratio", "vRatio", "captureMode", "hq", "vidRes", "fps", "stab")
         if (keys.any { it in rebind } || ("stamp" in keys && videoMode)) bindCamera()
         else if ("flash" in keys) applyFlash()
         applyUi()
@@ -405,7 +411,7 @@ class MainActivity : AppCompatActivity() {
             "auto" -> R.drawable.ic_flash_auto; "on" -> R.drawable.ic_flash_on
             "torch" -> R.drawable.ic_torch; else -> R.drawable.ic_flash_off
         })
-        txtRatio.text = if (videoMode) "9:16" else if (s.ratio == "full") "Full" else s.ratio
+        txtRatio.text = curRatio().let { if (it == "full") "Full" else it }
         if (s.timer == "0") { icTimer.visibility = View.VISIBLE; txtTimer.visibility = View.GONE }
         else { icTimer.visibility = View.GONE; txtTimer.visibility = View.VISIBLE; txtTimer.text = "${s.timer}s" }
         grid.visibility = if (s.grid) View.VISIBLE else View.GONE
@@ -442,19 +448,20 @@ class MainActivity : AppCompatActivity() {
         buildZoomBar()
     }
 
-    /** Khung ngắm đúng tỉ lệ sẽ lưu (3:4, 9:16, 1:1), đặt sát mép trên.
-     *  Ảnh: nằm gọn phía trên thanh dưới. Video: kéo hết chiều cao, thanh dưới phủ lên. */
+    /** Tỉ lệ đang dùng: chế độ video dùng tỉ lệ video, chế độ ảnh dùng tỉ lệ ảnh. */
+    private fun curRatio(): String = if (videoMode) s.vRatio else s.ratio
+
+    /** Khung ngắm đúng tỉ lệ sẽ lưu (3:4, 9:16, 1:1, Full), rộng hết 2 bên, đặt sát mép trên.
+     *  Ảnh và video giống nhau; 9:16 / Full thì thanh dưới trong suốt phủ lên khung. */
     private fun layoutFrame() {
         val aw = viewArea.width
         val full = viewArea.height
         if (aw == 0 || full <= 0) return
         val free = full - bottomPanel.height
         fullQ = full.toFloat() / aw
-        // Ảnh: khung luôn rộng hết 2 bên màn hình. Video và tỉ lệ Full: kéo hết chiều cao.
-        val q = when {
-            videoMode -> fullQ
-            else -> when (s.ratio) { "9:16" -> 16f / 9f; "1:1" -> 1f; "full" -> fullQ; else -> 4f / 3f }
-        }
+        // Khung luôn rộng hết 2 bên màn hình; tỉ lệ Full kéo hết chiều cao
+        val cr = curRatio()
+        val q = when (cr) { "9:16" -> 16f / 9f; "1:1" -> 1f; "full" -> fullQ; else -> 4f / 3f }
         val w = aw
         val h = min(full, (aw * q).toInt())
         val lp = frame.layoutParams as FrameLayout.LayoutParams
@@ -464,12 +471,12 @@ class MainActivity : AppCompatActivity() {
             frame.layoutParams = lp
         }
         // Khung cao chạm xuống thanh công cụ → thanh công cụ trong suốt, phủ lên ảnh (như app mẫu)
-        val ov = videoMode || s.ratio == "9:16" || s.ratio == "full"
+        val ov = cr == "9:16" || cr == "full"
         if (ov != panelOverlay) { panelOverlay = ov; styleBottom() }
         val overlap = max(0, h - free)
-        // 3:4 / 1:1 trên máy màn hình ngắn: thanh trắng che mép dưới vài px → đẩy chữ lên cho khỏi bị che
-        stampView.bottomInset = if (ov) 0 else overlap
-        stampView.visibleInset = overlap
+        // 3:4 / 1:1 trên máy màn hình ngắn: thanh trắng che mép dưới vài px → đẩy chữ lên cho khỏi bị che.
+        // 9:16 / Full: chữ nằm sát góc thật của khung (đúng chỗ sẽ in lên ảnh/video), cả khi cầm dọc lẫn ngang.
+        stampView.bottomInset = if (ov || videoMode) 0 else overlap
         val mb = overlap + dp(10f).toInt()
         for ((id, extra) in listOf(R.id.btnLoc to 0, R.id.btnEdit to dp(52f).toInt(), R.id.btnTemplate to dp(104f).toInt())) {
             val b = findViewById<View>(id)
@@ -594,7 +601,9 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (_: Exception) { }
 
-        val wide = videoMode || s.ratio == "9:16" || s.ratio == "full"
+        // 9:16 và Full lấy luồng 16:9; 3:4 và 1:1 lấy luồng 4:3 (1:1 cắt vuông từ 4:3 → giữ nhiều điểm ảnh nhất)
+        val cr = curRatio()
+        val wide = cr == "9:16" || cr == "full"
         val ratio = if (wide) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
         val ratioStrategy = AspectRatioStrategy(ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
 
@@ -635,7 +644,7 @@ class MainActivity : AppCompatActivity() {
                 val q = if (safeVideo && s.vidRes == "uhd") Quality.FHD else when (s.vidRes) { "hd" -> Quality.HD; "uhd" -> Quality.UHD; else -> Quality.FHD }
                 val recorder = Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
-                    .setAspectRatio(AspectRatio.RATIO_16_9)
+                    .setAspectRatio(ratio)
                     .build()
                 val vb = VideoCapture.Builder(recorder).setTargetRotation(rotation)
                 if (!simple && !safeVideo) {
@@ -645,6 +654,14 @@ class MainActivity : AppCompatActivity() {
                 val vc = vb.build()
                 videoCapture = vc
                 val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(vc)
+                // 1:1 và Full: camera không có sẵn luồng video tỉ lệ này → cắt giữa khung bằng ViewPort
+                // (video lưu ra đúng tỉ lệ, khung ngắm cũng cắt y hệt)
+                val crop = videoCropAspect(cr)
+                videoCrop = crop
+                if (crop > 0f) {
+                    group.setViewPort(ViewPort.Builder(Rational(1000, Math.round(1000f / crop)), Surface.ROTATION_0)
+                        .setScaleType(ViewPort.FILL_CENTER).build())
+                }
                 if (s.stamp) {
                     // Dấu giờ được vẽ thẳng vào từng khung hình video
                     // Bình thường chỉ vẽ lên video (khung ngắm đã có lớp chữ riêng).
@@ -1008,6 +1025,14 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- quay video
 
+    /** Tỉ lệ rộng/cao (cầm dọc) cần cắt cho video; 0 = không cắt (3:4 và 9:16 lấy thẳng luồng camera). */
+    private fun videoCropAspect(r: String): Float = when (r) {
+        "1:1" -> 1f
+        "full" -> 1f / fullQ
+        else -> 0f
+    }
+    @Volatile private var videoCrop = 0f
+
     private fun drawVideoStamp(fr: Frame) {
         lastFrameAt = SystemClock.elapsedRealtime()
         val c = fr.overlayCanvas
@@ -1017,8 +1042,17 @@ class MainActivity : AppCompatActivity() {
         val info = camera?.cameraInfo ?: return
         // Khung hình gốc của cảm biến thường nằm ngang: xoay lớp chữ cho đúng chiều video khi xem
         val rot = if (w > h) info.getSensorRotationDegrees(videoRotation) else 0
-        val uw = if (rot % 180 == 0) w else h
-        val uh = if (rot % 180 == 0) h else w
+        // 1:1 / Full: video chỉ giữ phần giữa khung (ViewPort cắt giữa) → đặt chữ vào đúng phần được giữ
+        var cw = w.toFloat(); var ch = h.toFloat()
+        val crop = videoCrop
+        if (crop > 0f) {
+            val ba = if (w > h) 1f / crop else crop          // tỉ lệ rộng/cao của phần giữ lại, tính theo khung gốc
+            if (cw / ch > ba) cw = ch * ba else ch = cw / ba
+        }
+        val cx = (w - cw) / 2f; val cy = (h - ch) / 2f
+        val uw = (if (rot % 180 == 0) cw else ch).toInt()
+        val uh = (if (rot % 180 == 0) ch else cw).toInt()
+        if (uw <= 0 || uh <= 0) return
 
         // Chỉ vẽ lại chữ khi nội dung đổi (sang phút mới, đổi địa chỉ); mỗi khung hình chỉ dán ảnh có sẵn
         val d = stampData()
@@ -1035,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
         val m = Matrix()
         m.postRotate(-rot.toFloat())
         val r = RectF(0f, 0f, uw.toFloat(), uh.toFloat()); m.mapRect(r)
-        m.postTranslate(-r.left, -r.top)
+        m.postTranslate(-r.left + cx, -r.top + cy)
         c.concat(m)
         c.drawBitmap(bmp!!, 0f, 0f, null)
         c.restore()

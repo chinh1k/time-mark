@@ -15,11 +15,8 @@ import kotlin.math.min
 class StampView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
     var renderer: StampRenderer? = null
     var dataProvider: (() -> StampData)? = null
-    /** Chỉ dùng ở chế độ video: đẩy dòng chữ lên trên thanh công cụ trong suốt cho dễ đọc. */
+    /** Phần mép dưới khung bị thanh trắng che: đẩy chữ lên cho khỏi bị che (thanh trong suốt thì = 0). */
     var bottomInset = 0
-        set(x) { if (field != x) { field = x; invalidate() } }
-    /** Phần mép dưới khung bị thanh công cụ che (luôn tính, kể cả khi thanh trong suốt) – dùng khi chữ xoay ngang. */
-    var visibleInset = 0
         set(x) { if (field != x) { field = x; invalidate() } }
     private val h = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
@@ -27,49 +24,113 @@ class StampView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     }
 
     override fun onAttachedToWindow() { super.onAttachedToWindow(); h.post(tick) }
-    override fun onDetachedFromWindow() { h.removeCallbacks(tick); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { h.removeCallbacks(tick); anim?.cancel(); prog = 1f; super.onDetachedFromWindow() }
 
     // ---- Xoay theo hướng cầm máy ----
-    private var angle = 0f            // góc đang vẽ (độ, chiều kim đồng hồ)
+    // Chữ luôn bám vào góc "dưới-trái" của ảnh theo hướng đang cầm máy:
+    //   0° (dọc)                  → góc dưới-trái màn hình
+    //   90° (đỉnh máy sang trái)  → góc trên-trái
+    //   180° (cầm ngược)          → góc trên-phải
+    //   270° (đỉnh máy sang phải) → góc dưới-phải
+    // Đổi hướng:
+    //   - 2 góc cùng mép dưới (hoặc cùng mép trên): chữ trượt thẳng theo mép đó, vừa trượt vừa xoay.
+    //   - Còn lại (đi dọc cạnh dài / chéo màn hình): chữ mờ dần tại góc cũ, hiện dần tại góc mới,
+    //     không bao giờ đi qua giữa màn hình.
+    private var deg = 0                      // hướng đích (0/90/180/270)
+    private var startAngle = 0f
+    private var endAngle = 0f
+    private var sAx = 0f; private var sAy = 0f; private var sVw = 0f; private var sVh = 0f
+    private var prog = 1f                    // 0 → 1 trong lúc chuyển
+    private var slide = true                 // true = trượt, false = mờ cũ / hiện mới
     private var anim: android.animation.ValueAnimator? = null
 
-    /** Đặt hướng chữ: 0 = dọc, 90 = xoay ngang (đỉnh máy sang phải), 180 = ngược, 270 = ngang (đỉnh máy sang trái). */
+    /** Điểm neo (x, y) và kích thước khung ảo (rộng, cao) của chữ ở hướng [d]. */
+    private fun corner(d: Int, w: Float, hh: Float): FloatArray = when (((d % 360) + 360) % 360) {
+        90 -> floatArrayOf(0f, 0f, hh, w)
+        180 -> floatArrayOf(w, 0f, w, hh)
+        270 -> floatArrayOf(w, hh, hh, w)
+        else -> floatArrayOf(0f, hh, w, hh)
+    }
+
+    /** Trạng thái chính đang hiện: neo x, neo y, khung ảo rộng, cao, góc xoay. */
+    private fun state(w: Float, hh: Float): FloatArray {
+        val e = corner(deg, w, hh)
+        val p = prog
+        if (p >= 1f || (!slide && p >= 0.5f)) return floatArrayOf(e[0], e[1], e[2], e[3], endAngle)
+        if (!slide) return floatArrayOf(sAx, sAy, sVw, sVh, startAngle)
+        fun l(a: Float, b: Float) = a + (b - a) * p
+        return floatArrayOf(l(sAx, e[0]), l(sAy, e[1]), l(sVw, e[2]), l(sVh, e[3]), l(startAngle, endAngle))
+    }
+
+    /** Đặt hướng chữ: 0 = dọc, 90 = xoay ngang (đỉnh máy sang trái), 180 = ngược, 270 = ngang (đỉnh máy sang phải). */
     fun setOrientationDeg(target: Int, animate: Boolean = true) {
-        val cur = angle
-        var delta = ((target - cur) % 360f + 540f) % 360f - 180f   // quay đường ngắn nhất
-        if (kotlin.math.abs(delta) < 0.5f) return
-        anim?.cancel()
-        if (!animate) { angle = (cur + delta + 360f) % 360f; invalidate(); return }
-        anim = android.animation.ValueAnimator.ofFloat(cur, cur + delta).apply {
-            duration = 260
-            interpolator = android.view.animation.DecelerateInterpolator()
-            addUpdateListener { angle = it.animatedValue as Float; invalidate() }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(a: android.animation.Animator) { angle = ((angle % 360f) + 360f) % 360f }
-            })
+        val t = ((target % 360) + 360) % 360
+        if (t == deg) return
+        val w = width.toFloat(); val hh = (height - bottomInset).toFloat()
+        val cur = state(w, hh)                     // bắt đầu từ đúng chỗ đang hiện (kể cả khi đang chuyển dở)
+        anim?.cancel(); anim = null
+        val a0 = ((cur[4] % 360f) + 360f) % 360f
+        val delta = ((t - a0) % 360f + 540f) % 360f - 180f   // xoay đường ngắn nhất
+        sAx = cur[0]; sAy = cur[1]; sVw = cur[2]; sVh = cur[3]
+        startAngle = a0; endAngle = a0 + delta
+        deg = t
+        val e = corner(t, w, hh)
+        slide = kotlin.math.abs(e[1] - sAy) < 1f    // cùng mép dưới / cùng mép trên → trượt
+        if (!animate || w <= 0f || hh <= 0f) { prog = 1f; invalidate(); return }
+        prog = 0f
+        anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (slide) 300 else 320
+            interpolator = if (slide) android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
+                           else android.view.animation.LinearInterpolator()
+            addUpdateListener { prog = it.animatedValue as Float; invalidate() }
             start()
         }
+    }
+
+    private fun smooth(a: Float, b: Float, x: Float): Float {
+        val t = ((x - a) / (b - a)).coerceIn(0f, 1f)
+        return t * t * (3 - 2 * t)
+    }
+
+    /** Vẽ khối chữ với góc dưới-trái đặt tại (ax, ay), xoay [ang] độ quanh điểm đó. */
+    private fun drawAt(canvas: Canvas, r: StampRenderer, d: StampData, ax: Float, ay: Float, vw: Float, vh: Float,
+                       ang: Float, alpha: Float, sc: Float, base: Float) {
+        if (alpha <= 0.01f) return
+        val cnt = if (alpha < 0.99f) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (alpha * 255).toInt())
+                  else canvas.save()
+        canvas.translate(ax, ay)
+        canvas.rotate(ang)
+        if (sc != 1f) canvas.scale(sc, sc)
+        canvas.translate(0f, -vh)
+        r.draw(canvas, vw.toInt(), vh.toInt(), d, base)
+        canvas.restoreToCount(cnt)
     }
 
     override fun onDraw(canvas: Canvas) {
         val r = renderer ?: return
         val d = dataProvider?.invoke() ?: return
-        val a = ((angle % 360f) + 360f) % 360f
-        if (a < 0.5f || a > 359.5f) { r.draw(canvas, width, height - bottomInset, d); return }
-        // Khi xoay: chỉ vẽ trong phần khung KHÔNG bị thanh công cụ che, để chữ không bị cắt
-        val w = width.toFloat(); val hh = (height - visibleInset).toFloat()
+        val w = width.toFloat(); val hh = (height - bottomInset).toFloat()
         if (w <= 0f || hh <= 0f) return
-        // Khung ảo xoay quanh tâm: dọc ↔ ngang, chuyển dần trong lúc xoay
-        val rad = Math.toRadians(a.toDouble())
-        val s2 = (Math.sin(rad) * Math.sin(rad)).toFloat()
-        val vw = w * (1 - s2) + hh * s2
-        val vh = hh * (1 - s2) + w * s2
-        canvas.save()
-        canvas.translate(w / 2f, hh / 2f)
-        canvas.rotate(a)
-        canvas.translate(-vw / 2f, -vh / 2f)
-        r.draw(canvas, vw.toInt(), vh.toInt(), d, kotlin.math.min(w, hh))
-        canvas.restore()
+        val base = min(w, hh)
+        val p = prog
+        if (p >= 1f) {
+            val a = ((endAngle % 360f) + 360f) % 360f
+            if (a < 0.5f || a > 359.5f) { r.draw(canvas, width, height - bottomInset, d); return }
+            val e = corner(deg, w, hh)
+            drawAt(canvas, r, d, e[0], e[1], e[2], e[3], endAngle, 1f, 1f, base)
+            return
+        }
+        if (slide) {
+            val st = state(w, hh)
+            drawAt(canvas, r, d, st[0], st[1], st[2], st[3], st[4], 1f - 0.4f * Math.sin(Math.PI * p).toFloat(), 1f, base)
+        } else {
+            // Góc cũ mờ dần (thu nhỏ nhẹ về góc), góc mới hiện dần (phóng nhẹ từ góc ra)
+            val out = 1f - smooth(0f, 0.55f, p)
+            drawAt(canvas, r, d, sAx, sAy, sVw, sVh, startAngle, out, 1f - 0.08f * (1f - out), base)
+            val inn = smooth(0.3f, 1f, p)
+            val e = corner(deg, w, hh)
+            drawAt(canvas, r, d, e[0], e[1], e[2], e[3], endAngle, inn, 0.92f + 0.08f * inn, base)
+        }
     }
 }
 

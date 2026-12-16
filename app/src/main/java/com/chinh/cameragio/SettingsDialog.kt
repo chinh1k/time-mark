@@ -61,6 +61,7 @@ class SettingsDialog(
             Row.Sw("hq", "Ưu tiên chất lượng", "Chụp chậm hơn một chút, ảnh nét hơn"),
             Row.Group("Video"),
             Row.Seg("vidRes", "Độ phân giải video", listOf("hd" to "720p", "fhd" to "1080p", "uhd" to "4K")),
+            Row.Seg("vRatio", "Tỉ lệ khung video", listOf("3:4" to "3:4", "9:16" to "9:16", "1:1" to "1:1", "full" to "Full")),
             Row.Seg("fps", "Tốc độ khung hình", listOf("30" to "30 fps", "60" to "60 fps")),
             Row.Sw("stab", "Chống rung video", "Nếu máy hỗ trợ"),
             Row.Group("Chung"),

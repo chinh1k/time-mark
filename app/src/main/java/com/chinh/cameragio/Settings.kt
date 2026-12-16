@@ -21,7 +21,11 @@ class Settings(ctx: Context) {
         set(v) = putStr("photoRes", v)  // max | 12 | 8
     var ratio: String
         get() = str("ratio", "3:4")
-        set(v) = putStr("ratio", v)  // 3:4 | 9:16 | 1:1
+        set(v) = putStr("ratio", v)  // 3:4 | 9:16 | 1:1 | full
+    /** Tỉ lệ khung video, riêng với ảnh (mặc định 9:16). */
+    var vRatio: String
+        get() = str("vRatio", "9:16")
+        set(v) = putStr("vRatio", v)  // 3:4 | 9:16 | 1:1 | full
     var captureMode: String
         get() = str("captureMode", "normal")
         set(v) = putStr("captureMode", v)  // normal | auto | hdr | night
@@ -116,6 +120,7 @@ class Settings(ctx: Context) {
     fun get(key: String): String = when (key) {
         "photoRes" -> photoRes
         "ratio" -> ratio
+        "vRatio" -> vRatio
         "captureMode" -> captureMode
         "vidRes" -> vidRes
         "fps" -> fps
@@ -128,6 +133,7 @@ class Settings(ctx: Context) {
         when (key) {
             "photoRes" -> photoRes = v
             "ratio" -> ratio = v
+            "vRatio" -> vRatio = v
             "captureMode" -> captureMode = v
             "vidRes" -> vidRes = v
             "fps" -> fps = v
