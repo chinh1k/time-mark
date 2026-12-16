@@ -380,7 +380,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.btnSettings).setOnClickListener {
             if (recording != null) return@setOnClickListener
-            SettingsDialog(this, s, supportedModes) { keys -> onSettingsSaved(keys) }.show()
+            SettingsDialog(this, s, supportedModes, qualityInfo()) { keys -> onSettingsSaved(keys) }.show()
         }
         findViewById<View>(R.id.btnLoc).setOnClickListener { editAddress() }
         findViewById<View>(R.id.btnEdit).setOnClickListener { openQuickEdit() }
@@ -391,7 +391,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onSettingsSaved(keys: Set<String>) {
-        val rebind = setOf("photoRes", "ratio", "vRatio", "captureMode", "hq", "vidRes", "fps", "stab")
+        val rebind = setOf("photoRes", "ratio", "vRatio", "captureMode", "hq", "vidRes", "fps", "stab", "vBitrate")
         if (keys.any { it in rebind } || ("stamp" in keys && videoMode)) bindCamera()
         else if ("flash" in keys) applyFlash()
         applyUi()
@@ -593,6 +593,7 @@ class MainActivity : AppCompatActivity() {
         cp.unbindAll()
         overlayEffect?.close(); overlayEffect = null
         camera = null; imageCapture = null; videoCapture = null; effectOnPreview = false
+        vOutW = 0; vOutH = 0
         digitalExt = 1f; previewView.scaleX = 1f; previewView.scaleY = 1f
 
         var selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
@@ -644,10 +645,12 @@ class MainActivity : AppCompatActivity() {
                 camera = cp.bindToLifecycle(this, selector, preview, ic)
             } else {
                 val q = if (safeVideo && s.vidRes == "uhd") Quality.FHD else when (s.vidRes) { "hd" -> Quality.HD; "uhd" -> Quality.UHD; else -> Quality.FHD }
-                val recorder = Recorder.Builder()
+                val rb = Recorder.Builder()
                     .setQualitySelector(QualitySelector.from(q, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
                     .setAspectRatio(ratio)
-                    .build()
+                // Bitrate cao: video nét hơn, ít vỡ hình khi cảnh chuyển động (file nặng hơn)
+                if (s.vBitrate == "high") rb.setTargetVideoEncodingBitRate(videoBitrate(q, !simple && !safeVideo && s.fps == "60"))
+                val recorder = rb.build()
                 val vb = VideoCapture.Builder(recorder).setTargetRotation(rotation)
                 if (!simple && !safeVideo) {
                     if (s.fps == "60") vb.setTargetFrameRate(Range(60, 60))
@@ -990,7 +993,7 @@ class MainActivity : AppCompatActivity() {
         if (s.stamp) renderer.draw(c, outW, outH, data)
 
         val tmp = File(cacheDir, "cap_${System.currentTimeMillis()}.jpg")
-        tmp.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, if (s.hq) 97 else 92, it) }
+        tmp.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, if (s.hq) 100 else 92, it) }
         val th = Bitmap.createScaledBitmap(out, 160, max(1, 160 * outH / outW), true)
         out.recycle()
 
@@ -1029,6 +1032,37 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- quay video
 
+    /** Bitrate mục tiêu (bit/giây): 720p 12, 1080p 24, 4K 60 Mbps; 60fps gấp rưỡi. */
+    private fun videoBitrate(q: Quality, fps60: Boolean): Int {
+        val mbps = when (q) { Quality.UHD -> 60; Quality.HD -> 12; else -> 24 }
+        return (if (fps60) mbps * 3 / 2 else mbps) * 1_000_000
+    }
+
+    /** Thông số camera đang thật sự dùng, hiện ở đầu trang Cài đặt. */
+    private fun qualityInfo(): String {
+        val lines = mutableListOf<String>()
+        fun dims(w: Int, h: Int) = "${max(w, h)}×${min(w, h)}"
+        if (!videoMode) {
+            imageCapture?.resolutionInfo?.resolution?.let { r ->
+                val mp = Math.round(r.width.toLong() * r.height / 1_000_000.0)
+                lines += "Ảnh: cảm biến xuất ${mp}MP (${dims(r.width, r.height)}), cắt theo tỉ lệ ${if (s.ratio == "full") "Full" else s.ratio}"
+            }
+            lines += "JPEG: " + (if (s.hq) "chất lượng 100%" else "chất lượng 92% (bật Ưu tiên chất lượng để lưu 100%)")
+        } else {
+            val fps = if (safeVideo) "30" else s.fps
+            val q = if (safeVideo && s.vidRes == "uhd") Quality.FHD else when (s.vidRes) { "hd" -> Quality.HD; "uhd" -> Quality.UHD; else -> Quality.FHD }
+            val br = if (s.vBitrate == "high") "~${videoBitrate(q, !safeVideo && s.fps == "60") / 1_000_000} Mbps" else "bitrate mặc định"
+            // Kích thước thật lấy từ khung hình video đang chạy (khi có dấu giờ); không có thì ghi mức đã chọn
+            val size = if (vOutW > 0 && vOutH > 0) dims(vOutW, vOutH)
+                       else when (q) { Quality.UHD -> "4K"; Quality.HD -> "720p"; else -> "1080p" }
+            lines += "Video: $size · ${fps}fps · $br"
+            if (safeVideo) lines += "Đang ở chế độ an toàn (1080p 30fps) do camera từng bị đứng"
+        }
+        lines += if (supportedModes.isEmpty()) "Xử lý ảnh riêng của hãng (HDR/Đêm/Tự động): máy không cho app ngoài dùng"
+                 else "Xử lý ảnh riêng của hãng: có (${supportedModes.joinToString(", ") { when (it) { "auto" -> "Tự động"; "hdr" -> "HDR"; else -> "Đêm" } }}) – chọn ở Chế độ chụp"
+        return lines.joinToString("\n")
+    }
+
     /** Tỉ lệ rộng/cao (cầm dọc) cần cắt cho video; 0 = không cắt (3:4 và 9:16 lấy thẳng luồng camera). */
     private fun videoCropAspect(r: String): Float = when (r) {
         "1:1" -> 1f
@@ -1036,6 +1070,8 @@ class MainActivity : AppCompatActivity() {
         else -> 0f
     }
     @Volatile private var videoCrop = 0f
+    @Volatile private var vOutW = 0          // kích thước video thật (đọc từ khung hình), hiện ở Cài đặt
+    @Volatile private var vOutH = 0
 
     private fun drawVideoStamp(fr: Frame) {
         lastFrameAt = SystemClock.elapsedRealtime()
@@ -1057,6 +1093,7 @@ class MainActivity : AppCompatActivity() {
         val uw = (if (rot % 180 == 0) cw else ch).toInt()
         val uh = (if (rot % 180 == 0) ch else cw).toInt()
         if (uw <= 0 || uh <= 0) return
+        vOutW = uw; vOutH = uh
 
         // Chỉ vẽ lại chữ khi nội dung đổi (sang phút mới, đổi địa chỉ); mỗi khung hình chỉ dán ảnh có sẵn
         val d = stampData()

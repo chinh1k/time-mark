@@ -23,11 +23,13 @@ import androidx.core.view.WindowInsetsCompat
  * Thay đổi chỉ áp dụng khi bấm "Lưu" (góc trên bên phải); lưu xong tự quay về màn hình chụp.
  * [supportedModes]: các chế độ chụp đặc biệt máy hỗ trợ (hdr, night, auto).
  * [onSaved]: gọi với danh sách cài đặt đã đổi.
+ * [info]: thông số camera đang thật sự dùng (độ phân giải, bitrate...), hiện ở đầu trang.
  */
 class SettingsDialog(
     private val ctx: Context,
     private val s: Settings,
     private val supportedModes: List<String>,
+    private val info: String = "",
     private val onSaved: (Set<String>) -> Unit
 ) {
     // Bản nháp: chỉ ghi vào Settings khi bấm Lưu
@@ -58,11 +60,12 @@ class SettingsDialog(
         )
         if (modes.size > 1) r += Row.Seg("captureMode", "Chế độ chụp", modes)
         r += listOf(
-            Row.Sw("hq", "Ưu tiên chất lượng", "Chụp chậm hơn một chút, ảnh nét hơn"),
+            Row.Sw("hq", "Ưu tiên chất lượng", "Chụp chậm hơn một chút, ảnh nét hơn, lưu JPEG chất lượng 100%"),
             Row.Group("Video"),
             Row.Seg("vidRes", "Độ phân giải video", listOf("hd" to "720p", "fhd" to "1080p", "uhd" to "4K")),
             Row.Seg("vRatio", "Tỉ lệ khung video", listOf("3:4" to "3:4", "9:16" to "9:16", "1:1" to "1:1", "full" to "Full")),
             Row.Seg("fps", "Tốc độ khung hình", listOf("30" to "30 fps", "60" to "60 fps")),
+            Row.Seg("vBitrate", "Bitrate video", listOf("high" to "Cao nhất", "std" to "Thường")),
             Row.Sw("stab", "Chống rung video", "Nếu máy hỗ trợ"),
             Row.Group("Chung"),
             Row.Seg("flash", "Flash", listOf("off" to "Tắt", "auto" to "Tự động", "on" to "Bật", "torch" to "Sáng")),
@@ -138,6 +141,16 @@ class SettingsDialog(
 
     private fun render() {
         body.removeAllViews()
+        if (info.isNotEmpty()) {
+            body.addView(TextView(ctx).apply {
+                text = "Đang dùng"; textSize = 13f; setTextColor(0xFF777777.toInt())
+                setPadding(dp(6), dp(16), dp(6), dp(6))
+            })
+            body.addView(TextView(ctx).apply {
+                text = info; textSize = 14f; setTextColor(0xFF333333.toInt()); setLineSpacing(dp(3).toFloat(), 1f)
+                background = round(Color.WHITE, 14); setPadding(dp(16), dp(12), dp(16), dp(12))
+            })
+        }
         var card: LinearLayout? = null
         for (row in rows()) {
             when (row) {

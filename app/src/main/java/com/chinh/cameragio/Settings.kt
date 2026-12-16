@@ -38,6 +38,10 @@ class Settings(ctx: Context) {
     var fps: String
         get() = str("fps", "30")
         set(v) = putStr("fps", v)  // 30 | 60
+    /** Bitrate video: "high" = đặt bitrate cao (nét hơn, file nặng hơn), "std" = mặc định của máy. */
+    var vBitrate: String
+        get() = str("vBitrate", "high")
+        set(v) = putStr("vBitrate", v)  // high | std
     var stab: Boolean
         get() = bool("stab", true)
         set(v) = putBool("stab", v)
@@ -124,6 +128,7 @@ class Settings(ctx: Context) {
         "captureMode" -> captureMode
         "vidRes" -> vidRes
         "fps" -> fps
+        "vBitrate" -> vBitrate
         "flash" -> flash
         "timer" -> timer
         else -> ""
@@ -137,6 +142,7 @@ class Settings(ctx: Context) {
             "captureMode" -> captureMode = v
             "vidRes" -> vidRes = v
             "fps" -> fps = v
+            "vBitrate" -> vBitrate = v
             "flash" -> flash = v
             "timer" -> timer = v
         }
