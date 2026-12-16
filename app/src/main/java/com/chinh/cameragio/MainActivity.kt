@@ -422,9 +422,11 @@ class MainActivity : AppCompatActivity() {
         layoutFrame()
     }
 
-    /** Ảnh: thanh dưới nền trắng. Video: thanh dưới trong suốt, chữ trắng, phủ lên khung quay như app mẫu. */
+    /** Theo tỉ lệ, giống nhau cho ảnh và video:
+     *  3:4 / 1:1 → thanh dưới nền trắng, khung nằm gọn phía trên.
+     *  9:16 / Full → thanh dưới trong suốt, chữ trắng, phủ lên khung như app mẫu. */
     private fun styleBottom() {
-        val v = videoMode || panelOverlay
+        val v = panelOverlay
         val ink = if (v) Color.WHITE else 0xFF111111.toInt()
         val dim = if (v) 0xB3FFFFFF.toInt() else 0xFFAAAAAA.toInt()
         bottomPanel.setBackgroundColor(if (v) Color.TRANSPARENT else Color.WHITE)
@@ -474,9 +476,9 @@ class MainActivity : AppCompatActivity() {
         val ov = cr == "9:16" || cr == "full"
         if (ov != panelOverlay) { panelOverlay = ov; styleBottom() }
         val overlap = max(0, h - free)
-        // 3:4 / 1:1 trên máy màn hình ngắn: thanh trắng che mép dưới vài px → đẩy chữ lên cho khỏi bị che.
+        // 3:4 / 1:1 (ảnh và video): thanh trắng che mép dưới vài px → đẩy chữ lên cho khỏi bị che.
         // 9:16 / Full: chữ nằm sát góc thật của khung (đúng chỗ sẽ in lên ảnh/video), cả khi cầm dọc lẫn ngang.
-        stampView.bottomInset = if (ov || videoMode) 0 else overlap
+        stampView.bottomInset = if (ov) 0 else overlap
         val mb = overlap + dp(10f).toInt()
         for ((id, extra) in listOf(R.id.btnLoc to 0, R.id.btnEdit to dp(52f).toInt(), R.id.btnTemplate to dp(104f).toInt())) {
             val b = findViewById<View>(id)
@@ -802,7 +804,9 @@ class MainActivity : AppCompatActivity() {
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 text = if (on) fmt(zoomNow) + "×" else fmt(z)
                 val blocked = videoMode && z > videoCap() + 0.01f
-                setTextColor(if (on) 0xFFF2B134.toInt() else if (blocked) 0x66FFFFFF else if (videoMode) Color.WHITE else 0xFF333333.toInt())
+                val dark = panelOverlay    // thanh dưới trong suốt (9:16 / Full) → chữ trắng; nền trắng → chữ đen
+                setTextColor(if (on) 0xFFF2B134.toInt() else if (blocked) (if (dark) 0x66FFFFFF else 0x55333333)
+                             else if (dark) Color.WHITE else 0xFF333333.toInt())
                 if (on) background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0xFF111111.toInt()) }
                 setOnClickListener { setZoom(z, fromButton = true) }
             }
