@@ -73,6 +73,8 @@ class SettingsDialog(
             Row.Group("Dấu thời gian"),
             Row.Sw("stamp", "Đóng dấu ngày giờ", "In giờ, ngày, thứ lên ảnh và video"),
             Row.Sw("showAddr", "Hiện địa chỉ GPS"),
+            Row.Group("Riêng tư"),
+            Row.Sw("gpsInFile", "Ghi tọa độ GPS vào file", "Tắt để ảnh/video gửi đi không lộ vị trí chính xác. Dòng địa chỉ in trên ảnh vẫn giữ nguyên."),
         )
         return r
     }

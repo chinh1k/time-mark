@@ -61,6 +61,10 @@ class Settings(ctx: Context) {
     var showAddr: Boolean
         get() = bool("showAddr", true)
         set(v) = putBool("showAddr", v)
+    /** Ghi tọa độ GPS vào thông tin file ảnh/video (EXIF). Tắt thì gửi file đi không lộ vị trí chính xác. */
+    var gpsInFile: Boolean
+        get() = bool("gpsInFile", true)
+        set(v) = putBool("gpsInFile", v)
     var manualAddr: String
         get() = str("manualAddr", "")
         set(v) = putStr("manualAddr", v)
@@ -141,6 +145,7 @@ class Settings(ctx: Context) {
         "volumeKey" -> volumeKey
         "stamp" -> stamp
         "showAddr" -> showAddr
+        "gpsInFile" -> gpsInFile
         else -> false
     }
 
@@ -154,6 +159,7 @@ class Settings(ctx: Context) {
             "volumeKey" -> volumeKey = v
             "stamp" -> stamp = v
             "showAddr" -> showAddr = v
+            "gpsInFile" -> gpsInFile = v
         }
     }
 }

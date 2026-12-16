@@ -259,6 +259,27 @@ class MainActivity : AppCompatActivity() {
             findViewById(R.id.btnRatio), findViewById(R.id.btnLoc), findViewById(R.id.btnEdit), findViewById(R.id.btnTemplate), zoomBig, countdown)
         for (i in 0 until zoomBar.childCount) views += zoomBar.getChildAt(i)
         for (v in views) rotateView(v, deg)
+        placeSideButtons(deg)
+    }
+
+    /**
+     * Cột nút Mẫu / Bút chì / Ghim: khi xoay ngang mà chân ảnh rơi vào cạnh phải (270°) thì chuyển cột nút sang
+     * cạnh trái, để không đè lên chữ.
+     */
+    private fun placeSideButtons(deg: Int) {
+        val left = deg == 270
+        for (id in listOf(R.id.btnLoc, R.id.btnEdit, R.id.btnTemplate)) {
+            val b = findViewById<View>(id)
+            val lp = b.layoutParams as FrameLayout.LayoutParams
+            val g = Gravity.BOTTOM or (if (left) Gravity.START else Gravity.END)
+            if (lp.gravity == g) continue
+            lp.gravity = g
+            lp.marginStart = if (left) dp(4f).toInt() else 0
+            lp.marginEnd = if (left) 0 else dp(4f).toInt()
+            b.alpha = 0f
+            b.layoutParams = lp
+            b.animate().alpha(1f).setDuration(220).start()
+        }
     }
 
     private fun rotateView(v: View, deg: Int) {
@@ -448,6 +469,7 @@ class MainActivity : AppCompatActivity() {
         val overlap = max(0, h - free)
         // 3:4 / 1:1 trên máy màn hình ngắn: thanh trắng che mép dưới vài px → đẩy chữ lên cho khỏi bị che
         stampView.bottomInset = if (ov) 0 else overlap
+        stampView.visibleInset = overlap
         val mb = overlap + dp(10f).toInt()
         for ((id, extra) in listOf(R.id.btnLoc to 0, R.id.btnEdit to dp(52f).toInt(), R.id.btnTemplate to dp(104f).toInt())) {
             val b = findViewById<View>(id)
@@ -960,7 +982,7 @@ class MainActivity : AppCompatActivity() {
             ex.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
             ex.setAttribute(ExifInterface.TAG_SOFTWARE, "Time Mark")
             ex.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
-            if (location != null) ex.setGpsInfo(location)
+            if (location != null && s.gpsInFile) ex.setGpsInfo(location)   // công tắc "Ghi tọa độ GPS vào file"
             ex.saveAttributes()
         } catch (e: Exception) { Log.w("CameraGio", "exif", e) }
 
@@ -1040,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/TimeMark")
         }
         val ob = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI).setContentValues(cv)
-        loc.last?.let { ob.setLocation(it) }
+        if (s.gpsInFile) loc.last?.let { ob.setLocation(it) }
         var pending = vc.output.prepareRecording(this, ob.build())
         if (has(Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled()
         recording = pending.start(ContextCompat.getMainExecutor(this)) { ev ->

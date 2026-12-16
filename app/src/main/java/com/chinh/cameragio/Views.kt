@@ -18,6 +18,9 @@ class StampView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     /** Chỉ dùng ở chế độ video: đẩy dòng chữ lên trên thanh công cụ trong suốt cho dễ đọc. */
     var bottomInset = 0
         set(x) { if (field != x) { field = x; invalidate() } }
+    /** Phần mép dưới khung bị thanh công cụ che (luôn tính, kể cả khi thanh trong suốt) – dùng khi chữ xoay ngang. */
+    var visibleInset = 0
+        set(x) { if (field != x) { field = x; invalidate() } }
     private val h = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() { invalidate(); h.postDelayed(this, 1000) }
@@ -51,10 +54,11 @@ class StampView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     override fun onDraw(canvas: Canvas) {
         val r = renderer ?: return
         val d = dataProvider?.invoke() ?: return
-        val w = width.toFloat(); val hh = height.toFloat()
-        if (w <= 0f || hh <= 0f) return
         val a = ((angle % 360f) + 360f) % 360f
         if (a < 0.5f || a > 359.5f) { r.draw(canvas, width, height - bottomInset, d); return }
+        // Khi xoay: chỉ vẽ trong phần khung KHÔNG bị thanh công cụ che, để chữ không bị cắt
+        val w = width.toFloat(); val hh = (height - visibleInset).toFloat()
+        if (w <= 0f || hh <= 0f) return
         // Khung ảo xoay quanh tâm: dọc ↔ ngang, chuyển dần trong lúc xoay
         val rad = Math.toRadians(a.toDouble())
         val s2 = (Math.sin(rad) * Math.sin(rad)).toFloat()
