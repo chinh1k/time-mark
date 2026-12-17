@@ -594,7 +594,7 @@ class MainActivity : AppCompatActivity() {
         overlayEffect?.close(); overlayEffect = null
         camera = null; imageCapture = null; videoCapture = null; effectOnPreview = false
         vOutW = 0; vOutH = 0
-        digitalExt = 1f; previewView.scaleX = 1f; previewView.scaleY = 1f
+        digitalExt = 1f; previewView.scaleX = 1f; previewView.scaleY = 1f; zoomNow = 1f
 
         var selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         try {
@@ -690,7 +690,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         observeZoom()
-        if (videoMode && zoomNow > videoCap()) camera?.cameraControl?.setZoomRatio(videoCap())
+        // Mở lại camera (đổi cam trước/sau, ảnh/video, cài đặt) luôn bắt đầu ở 1×
+        zoomNow = 1f
+        camera?.cameraControl?.setZoomRatio(1f)
+        buildZoomBar()
         watchCamera()
         applyFlash()
         applyUi()
@@ -774,9 +777,10 @@ class MainActivity : AppCompatActivity() {
     private fun observeZoom() {
         val cam = camera ?: return
         cam.cameraInfo.zoomState.removeObservers(this)
+        // Chỉ lấy khoảng zoom máy cho phép. Không ghi đè mức zoom đang chọn bằng giá trị camera báo về
+        // (giá trị đó luôn trễ hơn thao tác → trước đây làm zoom nhảy qua lại khi kéo 2 ngón).
         cam.cameraInfo.zoomState.observe(this) { z ->
-            zoomMin = z.minZoomRatio; zoomMax = z.maxZoomRatio; zoomNow = z.zoomRatio * digitalExt
-            buildZoomBar()
+            zoomMin = z.minZoomRatio; zoomMax = z.maxZoomRatio
         }
     }
 
@@ -786,15 +790,13 @@ class MainActivity : AppCompatActivity() {
         return if (t.startsWith("0.")) t.substring(1) else t
     }
 
+    /** Nút zoom cố định, không đổi theo lúc (cả ảnh lẫn video):
+     *  cam sau .6 · 1 · 2 · 5 · 10, cam trước 1 · 2 · 5. Mức khác (vd 3×, 15×) thì kéo 2 ngón trên khung ngắm. */
+    private fun zoomStops(): List<Float> =
+        if (lensFacing == CameraSelector.LENS_FACING_FRONT) listOf(1f, 2f, 5f) else listOf(0.6f, 1f, 2f, 5f, 10f)
+
     private fun buildZoomBar() {
-        val stops = mutableListOf<Float>()
-        if (zoomMin < 0.95f) stops += zoomMin
-        stops += 1f
-        // Nút zoom theo khả năng thật của máy; ảnh được thêm zoom số tới ~3 lần mức tối đa của camera
-        val maxZ = if (videoMode) zoomMax else photoMax()
-        for (z in listOf(2f, 5f, 10f)) if (z <= maxZ + 0.01f) stops += z
-        if (maxZ >= 29.99f) stops += 30f else if (maxZ >= 19.99f) stops += 20f   // tối đa 6 nút cho vừa thanh
-        if (stops.size < 2) { zoomBar.visibility = View.INVISIBLE; return }
+        val stops = zoomStops()
         zoomBar.visibility = View.VISIBLE
         val active = stops.lastOrNull { it <= zoomNow + 0.01f } ?: stops.first()
         zoomBar.removeAllViews()
@@ -836,6 +838,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun setZoom(z: Float, fromButton: Boolean = false) {
         val cam = camera ?: return
+        // Lấy khoảng zoom mới nhất của camera đang mở (vừa đổi cam thì giá trị cũ có thể còn của cam kia)
+        cam.cameraInfo.zoomState.value?.let { zoomMin = it.minZoomRatio; zoomMax = it.maxZoomRatio }
+        if (fromButton && z < zoomMin - 0.01f) toast("Ở cài đặt này camera không cho dùng ${fmt(z)}× – thấp nhất ${fmt(zoomMin)}×")
         val cap = if (videoMode) min(zoomMax, videoCap()) else photoMax()
         if (videoMode && z > cap + 0.01f) {
             val now = SystemClock.elapsedRealtime()
